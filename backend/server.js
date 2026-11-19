@@ -12,11 +12,11 @@ import adminRoutes from "./routes/admin.js";
 import examRoutes from "./routes/exam.js";
 
 if (!fs.existsSync("uploads")) {
-  fs.mkdirSync("uploads");
+  fs.mkdirSync("uploads",{ recursive: true });
 }
 
 const app = express();
-app.use(cors());
+app.use(cors({ origin: process.env.CLIENT_URL || "*" }))
 app.use(express.json({ limit: "20mb" }));
 
 app.use("/api/auth", authRoutes);
