@@ -1,0 +1,392 @@
+import React, { useState, useEffect } from "react";
+import axios from "axios";
+import LatexRenderer from "../components/LatexRenderer.jsx";
+import { API_BASE } from "../config.js";
+
+export default function AdminDashboard({ user, onLogout }) {
+  const [title, setTitle] = useState("JEE Main 2026 Mock Test - Shift 1");
+  const [durationMinutes, setDurationMinutes] = useState(180);
+  const [pdfFile, setPdfFile] = useState(null);
+  const [questions, setQuestions] = useState([]);
+  const [publishedTests, setPublishedTests] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [deletingId, setDeletingId] = useState(null);
+
+  const token = localStorage.getItem("nta_token");
+  const authHeaders = { Authorization: `Bearer ${token}` };
+
+  const fetchPublishedTests = async () => {
+    try {
+      const { data } = await axios.get(`${API_BASE}/api/admin/tests`, {
+        headers: authHeaders
+      });
+      setPublishedTests(Array.isArray(data) ? data : data.tests || []);
+    } catch (err) {
+      console.error("Failed to fetch published tests:", err);
+    }
+  };
+
+  useEffect(() => {
+    fetchPublishedTests();
+  }, []);
+
+  const handleExtractPDF = async (e) => {
+    e.preventDefault();
+    if (!pdfFile) return alert("Please select a JEE Main PDF file first.");
+    setLoading(true);
+    try {
+      const formData = new FormData();
+      formData.append("pdf", pdfFile);
+      const { data } = await axios.post(`${API_BASE}/api/admin/extract-pdf`, formData, {
+        headers: { ...authHeaders, "Content-Type": "multipart/form-data" }
+      });
+      setQuestions(data.questions || []);
+    } catch (err) {
+      alert(err.response?.data?.error || err.response?.data?.message || "PDF extraction failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const updateQuestionField = (index, field, value) => {
+    setQuestions((prev) =>
+      prev.map((q, i) => (i === index ? { ...q, [field]: value } : q))
+    );
+  };
+
+  const updateOptionField = (qIndex, optIndex, value) => {
+    setQuestions((prev) =>
+      prev.map((q, i) => {
+        if (i !== qIndex) return q;
+        const updatedOpts = [...q.options];
+        updatedOpts[optIndex] = value;
+        return { ...q, options: updatedOpts };
+      })
+    );
+  };
+
+  const handleDiagramUpload = (qIndex, file) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => updateQuestionField(qIndex, "imageUrl", reader.result);
+    reader.readAsDataURL(file);
+  };
+
+  const handlePublishTest = async () => {
+    if (!title.trim() || questions.length === 0) {
+      return alert("Provide a test title and extract at least one question.");
+    }
+    setPublishing(true);
+    try {
+      await axios.post(
+        `${API_BASE}/api/admin/tests`,
+        { title, durationMinutes: Number(durationMinutes), questions, isPublished: true },
+        { headers: authHeaders }
+      );
+      alert("Test published successfully! Candidates can now attempt it.");
+      setQuestions([]);
+      setPdfFile(null);
+      await fetchPublishedTests();
+    } catch (err) {
+      alert(err.response?.data?.error || err.response?.data?.message || "Failed to publish test");
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleDeleteTest = async (testId, testTitle) => {
+    const confirmed = window.confirm(
+      `Permanently delete "${testTitle}"?\n\nThis will completely erase the test, all its questions/diagrams, and all candidate attempts from the database.`
+    );
+    if (!confirmed) return;
+
+    setDeletingId(testId);
+    try {
+      await axios.delete(`${API_BASE}/api/admin/tests/${testId}`, {
+        headers: authHeaders
+      });
+      setPublishedTests((prev) => prev.filter((t) => t._id !== testId));
+    } catch (err) {
+      alert(err.response?.data?.message || "Failed to delete test");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-100">
+      {/* NTA Admin Top Bar */}
+      <div className="bg-[#1b365d] text-white px-6 py-3 flex justify-between items-center shadow">
+        <div>
+          <h1 className="font-bold text-lg">NTA JEE (Main) Admin Question Ingestion Portal</h1>
+          <p className="text-xs text-blue-200">Logged in as: {user.name} ({user.email})</p>
+        </div>
+        <button
+          onClick={onLogout}
+          className="bg-red-600 hover:bg-red-700 text-xs font-bold px-4 py-2 rounded"
+        >
+          LOGOUT
+        </button>
+      </div>
+
+      <div className="max-w-6xl mx-auto p-6 space-y-6">
+        {/* Previously Published Tests Management Section */}
+        <div className="bg-white rounded border border-gray-300 shadow-sm p-5">
+          <div className="flex justify-between items-center mb-3">
+            <h2 className="font-bold text-base text-gray-800">
+              Previously Published Tests ({publishedTests.length})
+            </h2>
+            <button
+              type="button"
+              onClick={fetchPublishedTests}
+              className="text-xs font-semibold text-[#337ab7] hover:underline"
+            >
+              Refresh List
+            </button>
+          </div>
+
+          {publishedTests.length === 0 ? (
+            <p className="text-sm text-gray-500">No published tests in the database yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-gray-100 border-b border-gray-300 text-xs uppercase text-gray-600">
+                    <th className="py-2.5 px-3">Test Title</th>
+                    <th className="py-2.5 px-3">Questions</th>
+                    <th className="py-2.5 px-3">Duration</th>
+                    <th className="py-2.5 px-3">Published On</th>
+                    <th className="py-2.5 px-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {publishedTests.map((t) => (
+                    <tr key={t._id} className="border-b border-gray-200 hover:bg-gray-50">
+                      <td className="py-2.5 px-3 font-semibold text-gray-800">{t.title}</td>
+                      <td className="py-2.5 px-3">{t.questions?.length || 0} Qs</td>
+                      <td className="py-2.5 px-3">{t.durationMinutes} mins</td>
+                      <td className="py-2.5 px-3 text-gray-600">
+                        {new Date(t.createdAt).toLocaleDateString("en-IN", {
+                          day: "2-digit",
+                          month: "short",
+                          year: "numeric"
+                        })}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <button
+                          type="button"
+                          disabled={deletingId === t._id}
+                          onClick={() => handleDeleteTest(t._id, t.title)}
+                          className="bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold px-3 py-1.5 rounded"
+                        >
+                          {deletingId === t._id ? "Deleting..." : "Delete Test"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* Upload & Extraction Form */}
+        <form onSubmit={handleExtractPDF} className="bg-white rounded border border-gray-300 shadow-sm p-5 space-y-4">
+          <h2 className="font-bold text-base text-gray-800">Upload New Question Paper PDF</h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">Exam / Shift Title</label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full border border-gray-300 rounded px-3 py-2 text-sm"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">Duration (Minutes)</label>
+              <input
+                type="number"
+                value={durationMinutes}
+                onChange={(e) => setDurationMinutes(e.target.value)}
+                className="w-full border border-gray-300 rounded px-3 py-2 text-sm"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">JEE Main Question PDF</label>
+              <input
+                type="file"
+                accept="application/pdf"
+                onChange={(e) => setPdfFile(e.target.files[0])}
+                className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm bg-gray-50"
+                required
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="bg-[#337ab7] hover:bg-[#286090] text-white font-bold text-sm px-5 py-2.5 rounded"
+          >
+            {loading ? "Extracting Questions & Cropping Diagrams via Gemini..." : "Extract Questions from PDF"}
+          </button>
+        </form>
+
+        {/* Extracted Questions Review & Live LaTeX Preview */}
+        {questions.length > 0 && (
+          <div className="space-y-4">
+            <div className="flex justify-between items-center bg-white p-4 rounded border border-gray-300">
+              <h2 className="font-bold text-base text-gray-800">
+                Extracted Questions Preview ({questions.length} Total)
+              </h2>
+              <button
+                type="button"
+                disabled={publishing}
+                onClick={handlePublishTest}
+                className="bg-green-600 hover:bg-green-700 text-white font-bold text-sm px-6 py-2.5 rounded shadow"
+              >
+                {publishing ? "Publishing..." : "Publish Test to Candidate Portal"}
+              </button>
+            </div>
+
+            {questions.map((q, idx) => (
+              <div key={idx} className="bg-white rounded border border-gray-300 p-5 space-y-4 shadow-sm">
+                <div className="flex flex-wrap justify-between items-center border-b pb-2 gap-2">
+                  <div className="flex items-center gap-3">
+                    <span className="font-bold text-sm bg-gray-200 px-2.5 py-1 rounded">
+                      Q.{q.questionNumber}
+                    </span>
+                    <select
+                      value={q.subject}
+                      onChange={(e) => updateQuestionField(idx, "subject", e.target.value)}
+                      className="border border-gray-300 rounded px-2 py-1 text-xs font-semibold"
+                    >
+                      <option value="Physics">Physics</option>
+                      <option value="Chemistry">Chemistry</option>
+                      <option value="Mathematics">Mathematics</option>
+                    </select>
+                    <select
+                      value={q.type}
+                      onChange={(e) => {
+                        const newType = e.target.value;
+                        updateQuestionField(idx, "type", newType);
+                        updateQuestionField(idx, "section", newType === "MCQ" ? "A" : "B");
+                      }}
+                      className="border border-gray-300 rounded px-2 py-1 text-xs font-semibold"
+                    >
+                      <option value="MCQ">Section A (MCQ)</option>
+                      <option value="NUMERICAL">Section B (Numerical)</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-bold text-gray-700">Correct Answer:</span>
+                    {q.type === "MCQ" ? (
+                      <select
+                        value={q.correctAnswer}
+                        onChange={(e) => updateQuestionField(idx, "correctAnswer", e.target.value)}
+                        className="border border-gray-300 rounded px-2 py-1 font-bold text-green-700"
+                      >
+                        <option value="0">Option (1)</option>
+                        <option value="1">Option (2)</option>
+                        <option value="2">Option (3)</option>
+                        <option value="3">Option (4)</option>
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={q.correctAnswer}
+                        onChange={(e) => updateQuestionField(idx, "correctAnswer", e.target.value)}
+                        className="border border-gray-300 rounded px-2 py-1 w-24 font-bold text-green-700"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Editable Raw Text vs Live Rendered Preview */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1">
+                      Raw Question Text (LaTeX)
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={q.questionText}
+                      onChange={(e) => updateQuestionField(idx, "questionText", e.target.value)}
+                      className="w-full border border-gray-300 rounded p-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="bg-blue-50/50 border border-blue-200 rounded p-3">
+                    <div className="text-[11px] font-bold text-blue-700 uppercase mb-1">
+                      CBT Live Preview
+                    </div>
+                    <div className="text-sm text-gray-900">
+                      <LatexRenderer text={q.questionText} />
+                    </div>
+                    {q.imageUrl && (
+                      <img
+                        src={q.imageUrl}
+                        alt="Diagram Preview"
+                        className="mt-2 w-full max-h-48 object-contain border bg-white p-1"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Optional Diagram Attach / Replace */}
+                <div className="flex items-center gap-3 text-xs">
+                  <span className={q.hasDiagram ? "text-amber-700 font-bold" : "text-gray-500"}>
+                    {q.hasDiagram
+                      ? `⚠ Diagram detected (Page ${q.sourcePageNumber})`
+                      : "Optional Diagram Image:"}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => handleDiagramUpload(idx, e.target.files[0])}
+                    className="text-xs"
+                  />
+                  {q.imageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => updateQuestionField(idx, "imageUrl", null)}
+                      className="text-red-600 font-semibold hover:underline"
+                    >
+                      Remove Image
+                    </button>
+                  )}
+                </div>
+
+                {/* MCQ Options Editor */}
+                {q.type === "MCQ" && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                    {q.options.map((opt, oIdx) => (
+                      <div key={oIdx} className="border border-gray-200 rounded p-2 bg-gray-50 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-gray-600">({oIdx + 1})</span>
+                          <input
+                            type="text"
+                            value={opt}
+                            onChange={(e) => updateOptionField(idx, oIdx, e.target.value)}
+                            className="w-full border border-gray-300 rounded px-2 py-1 text-xs font-mono bg-white"
+                          />
+                        </div>
+                        <div className="text-xs text-gray-800 pl-6">
+                          <LatexRenderer text={opt} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
