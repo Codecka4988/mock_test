@@ -66,6 +66,26 @@ export default function AdminDashboard({ user, onLogout }) {
     );
   };
 
+  const updateOptionImage = (qIndex, optIndex, dataUrl) => {
+    setQuestions((prev) =>
+      prev.map((q, i) => {
+        if (i !== qIndex) return q;
+        const base = Array.isArray(q.optionImages)
+          ? [...q.optionImages, "", "", "", ""].slice(0, 4)
+          : ["", "", "", ""];
+        base[optIndex] = dataUrl;
+        return { ...q, optionImages: base };
+      })
+    );
+  };
+
+  const handleOptionImageUpload = (qIndex, optIndex, file) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => updateOptionImage(qIndex, optIndex, reader.result);
+    reader.readAsDataURL(file);
+  };
+
   const handleDiagramUpload = (qIndex, file) => {
     if (!file) return;
     const reader = new FileReader();
@@ -364,22 +384,56 @@ export default function AdminDashboard({ user, onLogout }) {
                 {/* MCQ Options Editor */}
                 {q.type === "MCQ" && (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                    {q.options.map((opt, oIdx) => (
-                      <div key={oIdx} className="border border-gray-200 rounded p-2 bg-gray-50 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-gray-600">({oIdx + 1})</span>
-                          <input
-                            type="text"
-                            value={opt}
-                            onChange={(e) => updateOptionField(idx, oIdx, e.target.value)}
-                            className="w-full border border-gray-300 rounded px-2 py-1 text-xs font-mono bg-white"
-                          />
+                    {q.options.map((opt, oIdx) => {
+                      const optImg = q.optionImages?.[oIdx];
+                      return (
+                        <div key={oIdx} className="border border-gray-200 rounded p-2.5 bg-gray-50 space-y-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-gray-600">({oIdx + 1})</span>
+                            <input
+                              type="text"
+                              value={opt}
+                              onChange={(e) => updateOptionField(idx, oIdx, e.target.value)}
+                              placeholder="Option text / LaTeX (optional if image)"
+                              className="w-full border border-gray-300 rounded px-2 py-1 text-xs font-mono bg-white"
+                            />
+                            <label className="shrink-0 cursor-pointer text-[11px] font-semibold px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100 text-gray-700">
+                              + Img
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => handleOptionImageUpload(idx, oIdx, e.target.files[0])}
+                              />
+                            </label>
+                            {optImg && (
+                              <button
+                                type="button"
+                                onClick={() => updateOptionImage(idx, oIdx, "")}
+                                className="shrink-0 text-[11px] text-red-600 font-semibold hover:underline"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="pl-6 space-y-1.5">
+                            {opt && (
+                              <div className="text-xs text-gray-800">
+                                <LatexRenderer text={opt} />
+                              </div>
+                            )}
+                            {optImg && (
+                              <img
+                                src={optImg}
+                                alt={`Option (${oIdx + 1}) structure`}
+                                className="max-h-24 w-auto object-contain border border-gray-300 rounded bg-white p-1"
+                              />
+                            )}
+                          </div>
                         </div>
-                        <div className="text-xs text-gray-800 pl-6">
-                          <LatexRenderer text={opt} />
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
