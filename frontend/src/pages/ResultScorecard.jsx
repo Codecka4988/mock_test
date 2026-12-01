@@ -101,7 +101,7 @@ export default function ResultScorecard({ user }) {
             const isCorrect = evaluated && String(chosen).trim() === String(q.correctAnswer).trim();
 
             return (
-              <div key={q._id} className="border border-gray-300 rounded p-4 text-sm space-y-2">
+              <div key={q._id} className="border border-gray-300 rounded p-4 text-sm space-y-3">
                 <div className="flex justify-between items-center">
                   <span className="font-bold">
                     Q.{q.questionNumber} [{q.subject} - Section {q.section}]
@@ -123,6 +123,41 @@ export default function ResultScorecard({ user }) {
                   <LatexRenderer text={q.questionText} />
                 </div>
                 {q.imageUrl && <img src={q.imageUrl} alt="Diagram" className="max-h-40 border" />}
+
+                {q.type === "MCQ" && Array.isArray(q.options) && q.options.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+                    {q.options.map((opt, idx) => {
+                      const optImg = q.optionImages?.[idx];
+                      const isKeyOption = String(idx) === String(q.correctAnswer).trim();
+                      const isChosenOption = evaluated && String(idx) === String(chosen).trim();
+
+                      return (
+                        <div
+                          key={idx}
+                          className={`flex items-start gap-2.5 p-2.5 rounded border text-xs ${
+                            isKeyOption
+                              ? "bg-green-50 border-green-500"
+                              : isChosenOption
+                              ? "bg-red-50 border-red-400"
+                              : "bg-white border-gray-200"
+                          }`}
+                        >
+                          <span className="font-bold text-gray-700">({idx + 1})</span>
+                          <div className="flex flex-col gap-1.5 text-gray-900">
+                            {opt && <LatexRenderer text={opt} />}
+                            {optImg && (
+                              <img
+                                src={optImg}
+                                alt={`Option (${idx + 1}) structure`}
+                                className="max-h-24 w-auto object-contain border border-gray-200 rounded bg-white p-1"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 <div className="text-xs bg-gray-50 p-2.5 rounded border flex flex-wrap gap-6">
                   <div>
