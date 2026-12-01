@@ -8,6 +8,10 @@ const QuestionSchema = new mongoose.Schema({
   questionText: { type: String, required: true },
   imageUrl: { type: String, default: null }, // Base64 data URI or hosted URL
   options: [{ type: String }], // 4 strings for MCQ, empty for NUMERICAL
+  optionImages: {
+    type: [String], // 4 Base64 data URIs or hosted URLs for MCQ options, empty for NUMERICAL
+    default: []
+  },
   correctAnswer: { type: String, required: true }, // "0"|"1"|"2"|"3" for MCQ, numeric string for NUMERICAL
   marksPositive: { type: Number, default: 4 },
   marksNegative: { type: Number, default: -1 },
