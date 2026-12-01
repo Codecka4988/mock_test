@@ -434,28 +434,38 @@ export default function ExamInterface({ user }) {
 
             {currentQuestion.type === "MCQ" ? (
               <div className="space-y-3.5 pt-2">
-                {currentQuestion.options.map((opt, idx) => (
-                  <label
-                    key={idx}
-                    className={`flex items-start gap-3.5 p-3.5 border-2 rounded cursor-pointer transition ${
-                      String(draftAnswer) === String(idx)
-                        ? "bg-blue-50 border-blue-600"
-                        : "bg-white border-gray-300 hover:bg-gray-50"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="cbt-option"
-                      checked={String(draftAnswer) === String(idx)}
-                      onChange={() => setDraftAnswer(String(idx))}
-                      className="mt-1.5 w-4 h-4 accent-blue-600"
-                    />
-                    <span className="font-bold text-base text-gray-700">({idx + 1})</span>
-                    <span className="text-base font-semibold text-gray-900">
-                      <LatexRenderer text={opt} />
-                    </span>
-                  </label>
-                ))}
+                {currentQuestion.options.map((opt, idx) => {
+                  const optImg = currentQuestion.optionImages?.[idx];
+                  return (
+                    <label
+                      key={idx}
+                      className={`flex items-start gap-3.5 p-3.5 border-2 rounded cursor-pointer transition ${
+                        String(draftAnswer) === String(idx)
+                          ? "bg-blue-50 border-blue-600"
+                          : "bg-white border-gray-300 hover:bg-gray-50"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="cbt-option"
+                        checked={String(draftAnswer) === String(idx)}
+                        onChange={() => setDraftAnswer(String(idx))}
+                        className="mt-1.5 w-4 h-4 accent-blue-600"
+                      />
+                      <span className="font-bold text-base text-gray-700">({idx + 1})</span>
+                      <div className="flex flex-col gap-2 text-base font-semibold text-gray-900">
+                        {opt && <LatexRenderer text={opt} />}
+                        {optImg && (
+                          <img
+                            src={optImg}
+                            alt={`Option (${idx + 1}) structure`}
+                            className="max-h-32 w-auto object-contain border border-gray-200 rounded bg-white p-1.5"
+                          />
+                        )}
+                      </div>
+                    </label>
+                  );
+                })}
               </div>
             ) : (
               <div>
