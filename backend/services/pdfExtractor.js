@@ -60,7 +60,7 @@ const extractionSchema = {
               type: "array",
               items: { type: "integer" }
             },
-            description: "If hasOptionDiagrams is true, array of 4 normalized bounding boxes [ymin, xmin, ymax, xmax] (0 to 1000 scale) for options A, B, C, D in order (use [] for any option without a diagram). Empty array [] if hasOptionDiagrams is false."
+            description: "If hasOptionDiagrams is true, array of 4 normalized bounding boxes [ymin, xmin, ymax, xmax] (0 to 1000 scale) for options A, B, C, D in order completely enclosing the entire structure and all outer substituents/labels with comfortable margin (use [] for any option without a diagram). Empty array [] if hasOptionDiagrams is false."
           }
         },
         required: [
@@ -112,8 +112,9 @@ async function cropOptionBox(pageBuf, meta, box) {
   const xmin = Math.min(rawX1, rawX2);
   const xmax = Math.max(rawX1, rawX2);
 
-  const padY = Math.round(meta.height * 0.012);
-  const padX = Math.round(meta.width * 0.012);
+  // Extra vertical and horizontal clearance so outer functional groups, ring vertices, and bond labels are never clipped
+  const padY = Math.max(20, Math.round(meta.height * 0.025));
+  const padX = Math.max(28, Math.round(meta.width * 0.035));
 
   const left = Math.max(0, Math.round((xmin / 1000) * meta.width) - padX);
   const right = Math.min(meta.width, Math.round((xmax / 1000) * meta.width) + padX);
@@ -150,7 +151,7 @@ Rules:
 4. Strip leading option labels like "(1)", "(2)", "(A)", "(B)" from option strings.
 5. If an answer key exists in the PDF, map correctAnswer ('0'-'3' for MCQ, or numeric string for NUMERICAL). Otherwise default to '0'.
 6. If a question statement has a diagram, circuit, graph, or 2D chemical ring/skeletal structure: set hasDiagram = true, provide the 1-based sourcePageNumber, and return diagramBox as [ymin, xmin, ymax, xmax] on a 0-1000 normalized scale tightly enclosing ONLY the question figure (do NOT include options A-D inside diagramBox).
-7. If MCQ options (A, B, C, D) contain drawn 2D chemical structures, ring diagrams, graphs, or figures: set hasOptionDiagrams = true and return optionDiagramBoxes with 4 [ymin, xmin, ymax, xmax] bounding boxes (0-1000 scale) tightly enclosing each individual option's diagram (excluding the "(A)"/"(1)" label if possible). NEVER write placeholder text like "Structure A" or "Diagram B" in options; leave the option text empty "" if it is purely a diagram.
+7. If MCQ options (A, B, C, D) contain drawn 2D chemical structures, ring diagrams, graphs, or figures: set hasOptionDiagrams = true and return optionDiagramBoxes with 4 [ymin, xmin, ymax, xmax] bounding boxes (0-1000 scale) completely enclosing each option's entire figure including all outer functional groups, terminal atoms, bond labels, and charges (with comfortable margin so nothing is cut off). NEVER write placeholder text like "Structure A" or "Diagram B" in options; leave the option text empty "" if it is purely a diagram.
 8. NEVER wrap English words (like "and", "mass", "is", "of", "the", "then") inside $...$ delimiters. Wrap ONLY mathematical variables, numbers with units/symbols, and equations individually (e.g. write "$2a$ and mass $M$", NEVER "$2a and mass M$").
 9. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
 `;
