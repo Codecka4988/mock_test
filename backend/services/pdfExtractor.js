@@ -27,12 +27,12 @@ const extractionSchema = {
           type: { type: "string", enum: ["MCQ", "NUMERICAL"] },
           questionText: {
             type: "string",
-            description: "Complete question statement with all equations and symbols wrapped in single $ delimiters."
+            description: "Complete question statement with equations/formulas wrapped in single $ delimiters."
           },
           options: {
             type: "array",
             items: { type: "string" },
-            description: "4 option strings for MCQ. Wrap all math/formulas in single $...$ delimiters. Strip (1)/(A) labels. Empty array [] for NUMERICAL."
+            description: "4 option strings for MCQ. Wrap math/formulas in single $...$ delimiters. Strip (1)/(A) labels. Empty array [] for NUMERICAL."
           },
           correctAnswer: {
             type: "string",
@@ -49,7 +49,7 @@ const extractionSchema = {
           diagramBox: {
             type: "array",
             items: { type: "integer" },
-            description: "If hasDiagram is true, normalized bounding box [ymin, xmin, ymax, xmax] (0 to 1000 scale) enclosing the ENTIRE question diagram/reaction/structure including all top and bottom functional groups on sourcePageNumber. Empty array [] if no diagram."
+            description: "If hasDiagram is true, normalized bounding box [ymin, xmin, ymax, xmax] (0 to 1000 scale) enclosing the ENTIRE question diagram/reaction/structure from above its highest group to below its lowest group on sourcePageNumber. Empty array [] if no diagram."
           },
           hasOptionDiagrams: {
             type: "boolean",
@@ -58,7 +58,7 @@ const extractionSchema = {
           optionPageNumbers: {
             type: "array",
             items: { type: "integer" },
-            description: "If hasOptionDiagrams is true, array of 4 1-based page numbers [pageA, pageB, pageC, pageD] indicating which PDF page each option diagram is located on (handles questions split across a page break). Empty array [] if hasOptionDiagrams is false."
+            description: "If hasOptionDiagrams is true, array of 4 1-based page numbers [pageA, pageB, pageC, pageD] indicating which PDF page each option diagram is located on. Empty array [] if hasOptionDiagrams is false."
           },
           optionDiagramBoxes: {
             type: "array",
@@ -66,7 +66,7 @@ const extractionSchema = {
               type: "array",
               items: { type: "integer" }
             },
-            description: "If hasOptionDiagrams is true, array of 4 normalized bounding boxes [ymin, xmin, ymax, xmax] (0 to 1000 scale) for options A, B, C, D on their respective optionPageNumbers, enclosing the ENTIRE chemical structure/figure from top substituent to bottom substituent (excluding page headers/footers). Empty array [] if hasOptionDiagrams is false."
+            description: "If hasOptionDiagrams is true, array of 4 normalized bounding boxes [ymin, xmin, ymax, xmax] (0 to 1000 scale) for options A, B, C, D on their respective optionPageNumbers, enclosing the ENTIRE large 2D chemical structure/figure from top substituent to bottom substituent (excluding page headers/footers). Empty array [] if hasOptionDiagrams is false."
           }
         },
         required: [
@@ -119,9 +119,9 @@ async function cropOptionBox(pageBuf, meta, box) {
   const xmin = Math.min(rawX1, rawX2);
   const xmax = Math.max(rawX1, rawX2);
 
-  // Generous clearance so top/bottom substituents (-OH, -CH3, -OCH3) and side chains are never clipped
-  const padY = Math.max(28, Math.round(meta.height * 0.032));
-  const padX = Math.max(36, Math.round(meta.width * 0.045));
+  // Extra generous clearance (5% vertical, 6% horizontal) for large 2D organic structures
+  const padY = Math.max(42, Math.round(meta.height * 0.05));
+  const padX = Math.max(48, Math.round(meta.width * 0.06));
 
   const left = Math.max(0, Math.round((xmin / 1000) * meta.width) - padX);
   const right = Math.min(meta.width, Math.round((xmax / 1000) * meta.width) + padX);
@@ -154,17 +154,16 @@ You are an expert NTA JEE Main exam digitizer. Extract every single question fro
 Rules:
 1. Classify subject strictly as "Physics", "Chemistry", or "Mathematics".
 2. Classify type as "MCQ" (4 options) or "NUMERICAL" (numeric value answer).
-3. Wrap ALL mathematical expressions, fractions, powers, Greek letters, and chemical formulas in BOTH questionText AND every item of options inside single dollar signs ($...$). NEVER use $$...$$. Example: "$\\frac{57}{140}MR^2$". Always brace commands after ^ or _ (write "$140^{\\circ}$", NEVER "$140^\\circ$").
+3. Wrap ONLY mathematical expressions, fractions, powers, Greek letters, and chemical formulas inside single dollar signs ($...$). NEVER use $$...$$. Always brace commands after ^ or _ (write "$140^{\\circ}$", NEVER "$140^\\circ$"). NEVER wrap full English sentences or multi-step reaction descriptions inside one giant $...$ or \\text{...}; keep English text outside $...$ and wrap only individual formulas/reagents like "$\\mathrm{CO_2}$", "$140^{\\circ}\\mathrm{C}$", "$\\mathrm{H_3O^+}$", "$\\mathrm{Br_2/CS_2}$".
 4. Strip leading option labels like "(1)", "(2)", "(A)", "(B)" from option strings.
 5. If an answer key exists in the PDF, map correctAnswer ('0'-'3' for MCQ, or numeric string for NUMERICAL). Otherwise default to '0'.
-6. If a question statement has a diagram, circuit, graph, or 2D chemical reaction/structure: set hasDiagram = true, provide the 1-based sourcePageNumber, and return diagramBox as [ymin, xmin, ymax, xmax] (0-1000 scale) enclosing the ENTIRE reaction/figure from the highest atom/group to the lowest atom/group (do NOT include options A-D or page headers/footers).
+6. If a question statement has a diagram, circuit, graph, or 2D chemical reaction/structure: set hasDiagram = true, provide the 1-based sourcePageNumber, and return diagramBox as [ymin, xmin, ymax, xmax] (0-1000 scale) with generous vertical bounds enclosing the ENTIRE reaction/figure from well above the highest atom/group to well below the lowest atom/group (do NOT include options A-D or page headers/footers).
 7. If MCQ options (A, B, C, D) contain drawn 2D chemical structures, ring diagrams, graphs, or figures:
    - Set hasOptionDiagrams = true.
-   - Return optionPageNumbers with the exact 1-based page number [pageA, pageB, pageC, pageD] for EACH of the 4 options individually (critical when options A-C are at the bottom of one page and option D wraps onto the top of the next page!).
-   - Return optionDiagramBoxes with 4 [ymin, xmin, ymax, xmax] bounding boxes (0-1000 scale) on their respective optionPageNumbers, completely enclosing each option's entire chemical structure from top substituent to bottom substituent while strictly EXCLUDING page header banners (e.g. "IIT Academy", "APEX & STAR") and footer lines.
+   - Return optionPageNumbers with the exact 1-based page number [pageA, pageB, pageC, pageD] for EACH of the 4 options individually (critical when options A-C are at the bottom of one page and option D wraps onto the top of the next page).
+   - Return optionDiagramBoxes with 4 [ymin, xmin, ymax, xmax] bounding boxes (0-1000 scale) on their respective optionPageNumbers, completely enclosing each option's entire large 2D chemical structure from top substituent to bottom substituent and leftmost atom to rightmost atom while strictly EXCLUDING page header banners (e.g. "IIT Academy", "APEX & STAR") and footer lines.
    - NEVER write placeholder text like "Structure A" or "Diagram B" in options; leave the option text empty "" if it is purely a diagram.
-8. NEVER wrap English words (like "and", "mass", "is", "of", "the", "then") inside $...$ delimiters. Wrap ONLY mathematical variables, numbers with units/symbols, and equations individually (e.g. write "$2a$ and mass $M$", NEVER "$2a and mass M$").
-9. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
+8. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
 `;
 
   const response = await generateWithFallback(
@@ -215,15 +214,14 @@ Rules:
     const pageBuf = pageBuffers[q.sourcePageNumber];
     const meta = pageMetas[q.sourcePageNumber];
 
-    // 1. Crop main question diagram
+    // 1. Crop main question diagram with generous 8.5% vertical margin
     if (q.hasDiagram && Array.isArray(q.diagramBox) && q.diagramBox.length === 4 && pageBuf && meta) {
       try {
         const [rawY1, , rawY2] = q.diagramBox;
         const ymin = Math.min(rawY1, rawY2);
         const ymax = Math.max(rawY1, rawY2);
 
-        // Generous 5.5% vertical padding so top/bottom substituents on reactions are never clipped
-        const padY = Math.round(meta.height * 0.055);
+        const padY = Math.round(meta.height * 0.085);
         const left = 0;
         const width = meta.width;
         const top = Math.max(0, Math.round((ymin / 1000) * meta.height) - padY);
