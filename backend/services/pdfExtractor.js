@@ -3,6 +3,16 @@ import { pdf } from "pdf-to-img";
 import sharp from "sharp";
 import fs from "fs";
 
+function cleanLatex(str) {
+  if (!str) return "";
+  return String(str)
+    .replace(/\$\$([\s\S]+?)\$\$/g, "$$$1$$") // Convert $$...$$ to single $...$
+    .replace(/\\\\([a-zA-Z]+)/g, "\\$1")      // Collapse \\frac -> \frac
+    .replace(/\\n/g, "\n")                    // Convert literal \n to newline
+    .replace(/\u00A0/g, " ")                  // Normalize non-breaking spaces
+    .trim();
+}
+
 const extractionSchema = {
   type: "object",
   properties: {
@@ -29,7 +39,7 @@ const extractionSchema = {
           },
           hasDiagram: {
             type: "boolean",
-            description: "True if the question includes or requires a figure, circuit, graph, or chemical diagram."
+            description: "True if the question statement includes or requires a figure, circuit, graph, or 2D chemical structure."
           },
           sourcePageNumber: {
             type: "integer",
@@ -38,7 +48,19 @@ const extractionSchema = {
           diagramBox: {
             type: "array",
             items: { type: "integer" },
-            description: "If hasDiagram is true, normalized bounding box [ymin, xmin, ymax, xmax] (0 to 1000 scale) tightly enclosing ONLY the diagram/figure on sourcePageNumber. Empty array [] if no diagram."
+            description: "If hasDiagram is true, normalized bounding box [ymin, xmin, ymax, xmax] (0 to 1000 scale) tightly enclosing ONLY the question diagram/figure on sourcePageNumber. Empty array [] if no diagram."
+          },
+          hasOptionDiagrams: {
+            type: "boolean",
+            description: "True if the MCQ options (A, B, C, D) contain drawn 2D chemical ring/skeletal structures, graphs, circuits, or figures."
+          },
+          optionDiagramBoxes: {
+            type: "array",
+            items: {
+              type: "array",
+              items: { type: "integer" }
+            },
+            description: "If hasOptionDiagrams is true, array of 4 normalized bounding boxes [ymin, xmin, ymax, xmax] (0 to 1000 scale) for options A, B, C, D in order (use [] for any option without a diagram). Empty array [] if hasOptionDiagrams is false."
           }
         },
         required: [
@@ -50,7 +72,9 @@ const extractionSchema = {
           "correctAnswer",
           "hasDiagram",
           "sourcePageNumber",
-          "diagramBox"
+          "diagramBox",
+          "hasOptionDiagrams",
+          "optionDiagramBoxes"
         ]
       }
     }
@@ -79,6 +103,36 @@ async function generateWithFallback(ai, contents, config) {
   throw lastError;
 }
 
+async function cropOptionBox(pageBuf, meta, box) {
+  if (!Array.isArray(box) || box.length !== 4) return "";
+  const [rawY1, rawX1, rawY2, rawX2] = box;
+
+  const ymin = Math.min(rawY1, rawY2);
+  const ymax = Math.max(rawY1, rawY2);
+  const xmin = Math.min(rawX1, rawX2);
+  const xmax = Math.max(rawX1, rawX2);
+
+  const padY = Math.round(meta.height * 0.012);
+  const padX = Math.round(meta.width * 0.012);
+
+  const left = Math.max(0, Math.round((xmin / 1000) * meta.width) - padX);
+  const right = Math.min(meta.width, Math.round((xmax / 1000) * meta.width) + padX);
+  const top = Math.max(0, Math.round((ymin / 1000) * meta.height) - padY);
+  const bottom = Math.min(meta.height, Math.round((ymax / 1000) * meta.height) + padY);
+
+  const width = right - left;
+  const height = bottom - top;
+
+  if (width <= 10 || height <= 10) return "";
+
+  const croppedBuf = await sharp(pageBuf)
+    .extract({ left, top, width, height })
+    .jpeg({ quality: 85 })
+    .toBuffer();
+
+  return `data:image/jpeg;base64,${croppedBuf.toString("base64")}`;
+}
+
 export async function extractQuestionsFromPDF(filePath) {
   if (!process.env.GEMINI_API_KEY) {
     throw new Error("GEMINI_API_KEY is missing in backend/.env");
@@ -92,12 +146,13 @@ You are an expert NTA JEE Main exam digitizer. Extract every single question fro
 Rules:
 1. Classify subject strictly as "Physics", "Chemistry", or "Mathematics".
 2. Classify type as "MCQ" (4 options) or "NUMERICAL" (numeric value answer).
-3. Wrap ALL mathematical expressions, fractions, powers, Greek letters, and chemical formulas in BOTH questionText AND every item of options inside single dollar signs ($...$). Example: "$\\frac{57}{140}MR^2$".
+3. Wrap ALL mathematical expressions, fractions, powers, Greek letters, and chemical formulas in BOTH questionText AND every item of options inside single dollar signs ($...$). NEVER use $$...$$. Example: "$\\frac{57}{140}MR^2$".
 4. Strip leading option labels like "(1)", "(2)", "(A)", "(B)" from option strings.
 5. If an answer key exists in the PDF, map correctAnswer ('0'-'3' for MCQ, or numeric string for NUMERICAL). Otherwise default to '0'.
-6. If a question has a diagram, circuit, graph, or figure: set hasDiagram = true, provide the 1-based sourcePageNumber, and return diagramBox as [ymin, xmin, ymax, xmax] on a 0-1000 normalized scale tightly enclosing the figure (include small padding so labels aren't cut off).
-7. NEVER wrap English words (like "and", "mass", "is", "of", "the", "then") inside $...$ delimiters. Wrap ONLY mathematical variables, numbers with units/symbols, and equations individually (e.g. write "$2a$ and mass $M$", NEVER "$2a and mass M$").
-8. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
+6. If a question statement has a diagram, circuit, graph, or 2D chemical ring/skeletal structure: set hasDiagram = true, provide the 1-based sourcePageNumber, and return diagramBox as [ymin, xmin, ymax, xmax] on a 0-1000 normalized scale tightly enclosing ONLY the question figure (do NOT include options A-D inside diagramBox).
+7. If MCQ options (A, B, C, D) contain drawn 2D chemical structures, ring diagrams, graphs, or figures: set hasOptionDiagrams = true and return optionDiagramBoxes with 4 [ymin, xmin, ymax, xmax] bounding boxes (0-1000 scale) tightly enclosing each individual option's diagram (excluding the "(A)"/"(1)" label if possible). NEVER write placeholder text like "Structure A" or "Diagram B" in options; leave the option text empty "" if it is purely a diagram.
+8. NEVER wrap English words (like "and", "mass", "is", "of", "the", "then") inside $...$ delimiters. Wrap ONLY mathematical variables, numbers with units/symbols, and equations individually (e.g. write "$2a$ and mass $M$", NEVER "$2a and mass M$").
+9. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
 `;
 
   const response = await generateWithFallback(
@@ -120,17 +175,21 @@ Rules:
 
   const parsed = JSON.parse(response.text);
 
-  // Render PDF pages to images only if at least one question has a diagram
+  // Render PDF pages to images if any question or option needs a diagram crop
   const needsPageImages = parsed.questions.some(
-    (q) => q.hasDiagram && Array.isArray(q.diagramBox) && q.diagramBox.length === 4
+    (q) =>
+      (q.hasDiagram && Array.isArray(q.diagramBox) && q.diagramBox.length === 4) ||
+      (q.hasOptionDiagrams && Array.isArray(q.optionDiagramBoxes) && q.optionDiagramBoxes.length > 0)
   );
 
   const pageBuffers = {};
+  const pageMetas = {};
   if (needsPageImages) {
     const doc = await pdf(filePath, { scale: 2.0 });
     let pageNum = 1;
     for await (const pageImg of doc) {
       pageBuffers[pageNum] = pageImg;
+      pageMetas[pageNum] = await sharp(pageImg).metadata();
       pageNum++;
     }
   }
@@ -139,19 +198,19 @@ Rules:
   for (let idx = 0; idx < parsed.questions.length; idx++) {
     const q = parsed.questions[idx];
     let imageUrl = null;
+    const optionImages = q.type === "MCQ" ? ["", "", "", ""] : [];
 
-    if (q.hasDiagram && Array.isArray(q.diagramBox) && q.diagramBox.length === 4 && pageBuffers[q.sourcePageNumber]) {
+    const pageBuf = pageBuffers[q.sourcePageNumber];
+    const meta = pageMetas[q.sourcePageNumber];
+
+    // 1. Crop main question diagram
+    if (q.hasDiagram && Array.isArray(q.diagramBox) && q.diagramBox.length === 4 && pageBuf && meta) {
       try {
-        const pageBuf = pageBuffers[q.sourcePageNumber];
-        const meta = await sharp(pageBuf).metadata();
         const [rawY1, , rawY2] = q.diagramBox;
-
         const ymin = Math.min(rawY1, rawY2);
         const ymax = Math.max(rawY1, rawY2);
 
-        // Add 3.5% vertical padding while keeping full horizontal page width
         const padY = Math.round(meta.height * 0.035);
-
         const left = 0;
         const width = meta.width;
         const top = Math.max(0, Math.round((ymin / 1000) * meta.height) - padY);
@@ -170,18 +229,33 @@ Rules:
       }
     }
 
+    // 2. Crop per-option diagrams (A, B, C, D)
+    if (q.type === "MCQ" && q.hasOptionDiagrams && Array.isArray(q.optionDiagramBoxes) && pageBuf && meta) {
+      for (let optIdx = 0; optIdx < 4; optIdx++) {
+        try {
+          const box = q.optionDiagramBoxes[optIdx];
+          if (Array.isArray(box) && box.length === 4) {
+            optionImages[optIdx] = await cropOptionBox(pageBuf, meta, box);
+          }
+        } catch (optCropErr) {
+          console.warn(`Option ${optIdx + 1} crop skipped for Q.${q.questionNumber}:`, optCropErr.message);
+        }
+      }
+    }
+
+    const cleanedOptions =
+      q.type === "MCQ"
+        ? (q.options.length === 4 ? q.options : [...q.options, "", "", "", ""].slice(0, 4)).map(cleanLatex)
+        : [];
+
     results.push({
       questionNumber: q.questionNumber || idx + 1,
       subject: q.subject,
       section: q.type === "MCQ" ? "A" : "B",
       type: q.type,
-      questionText: q.questionText,
-      options:
-        q.type === "MCQ"
-          ? q.options.length === 4
-            ? q.options
-            : [...q.options, "", "", "", ""].slice(0, 4)
-          : [],
+      questionText: cleanLatex(q.questionText),
+      options: cleanedOptions,
+      optionImages,
       correctAnswer: String(q.correctAnswer ?? "0").trim(),
       marksPositive: 4,
       marksNegative: -1,
