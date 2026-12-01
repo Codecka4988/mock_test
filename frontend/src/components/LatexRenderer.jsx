@@ -8,10 +8,13 @@ function renderKatex(math, displayMode = false, key = 0) {
       // Collapse accidental double backslashes before LaTeX commands (\\frac -> \frac)
       .replace(/\\\\([a-zA-Z]+)/g, "\\$1")
       // Normalize non-breaking spaces
-      .replace(/\u00A0/g, " ");
+      .replace(/\u00A0/g, " ")
+      // Fix unbraced commands after ^ or _ (e.g., 140^\circ -> 140^{\circ})
+      .replace(/([\^_])(\\[a-zA-Z]+)/g, "$1{$2}");
 
-    // Escape standalone & characters when not inside a matrix/array environment
+    // Collapse raw newlines inside inline math so KaTeX doesn't fail
     if (!/\\begin\{(array|matrix|pmatrix|bmatrix|vmatrix|cases|aligned)\}/.test(sanitizedMath)) {
+      sanitizedMath = sanitizedMath.replace(/\s*\n\s*/g, " ");
       sanitizedMath = sanitizedMath.replace(/(?<!\\)&/g, "\\&");
     }
 
