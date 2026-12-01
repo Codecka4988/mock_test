@@ -1,26 +1,73 @@
 import React from "react";
 import katex from "katex";
 
-function renderKatex(math, displayMode = false, key = 0) {
-  try {
-    let sanitizedMath = math
-      .trim()
-      // Collapse accidental double backslashes before LaTeX commands (\\frac -> \frac)
-      .replace(/\\\\([a-zA-Z]+)/g, "\\$1")
-      // Normalize non-breaking spaces
-      .replace(/\u00A0/g, " ")
-      // Fix unbraced commands after ^ or _ (e.g., 140^\circ -> 140^{\circ})
-      .replace(/([\^_])(\\[a-zA-Z]+)/g, "$1{$2}");
-
-    // Collapse raw newlines inside inline math so KaTeX doesn't fail
-    if (!/\\begin\{(array|matrix|pmatrix|bmatrix|vmatrix|cases|aligned)\}/.test(sanitizedMath)) {
-      sanitizedMath = sanitizedMath.replace(/\s*\n\s*/g, " ");
-      sanitizedMath = sanitizedMath.replace(/(?<!\\)&/g, "\\&");
+function balanceBraces(expr) {
+  let open = 0;
+  let result = "";
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === "{") {
+      open++;
+      result += ch;
+    } else if (ch === "}") {
+      if (open > 0) {
+        open--;
+        result += ch;
+      }
+      // Drop unmatched closing braces that crash KaTeX
+    } else {
+      result += ch;
     }
+  }
+  if (open > 0) {
+    result += "}".repeat(open);
+  }
+  return result;
+}
 
+function sanitizeMathExpression(raw) {
+  let s = raw
+    .trim()
+    // Collapse accidental double backslashes before LaTeX commands (\\frac -> \frac)
+    .replace(/\\\\([a-zA-Z]+)/g, "\\$1")
+    // Normalize non-breaking spaces
+    .replace(/\u00A0/g, " ")
+    // Fix unbraced commands after ^ or _ (e.g., 140^\circ -> 140^{\circ})
+    .replace(/([\^_])(\\[a-zA-Z]+)/g, "$1{$2}")
+    // Fix common Gemini LaTeX typos
+    .replace(/\\degree\b/g, "^{\\circ}")
+    .replace(/\\angstrom\b/g, "\\text{\\AA}")
+    .replace(/\\ohm\b/g, "\\Omega");
+
+  if (!/\\begin\{(array|matrix|pmatrix|bmatrix|vmatrix|cases|aligned)\}/.test(s)) {
+    s = s.replace(/\s*\n\s*/g, " ");
+    s = s.replace(/(?<!\\)&/g, "\\&");
+  }
+
+  return balanceBraces(s);
+}
+
+function fallbackReadableText(math) {
+  return math
+    .replace(/\\xrightarrow(?:\[([^\]]*)\])?\{([^}]*)\}/g, (_, below, above) =>
+      below ? ` —[${above} / ${below}]→ ` : ` —[${above}]→ `
+    )
+    .replace(/\\(?:text|textrm|mathrm|mathbf|textbf)\{([^{}]*)\}/g, "$1")
+    .replace(/\\circ/g, "°")
+    .replace(/\\times/g, "×")
+    .replace(/\\pm/g, "±")
+    .replace(/\\rightarrow|\\to/g, "→")
+    .replace(/[{}]/g, "");
+}
+
+function renderKatex(math, displayMode = false, key = 0) {
+  const sanitizedMath = sanitizeMathExpression(math);
+  if (!sanitizedMath) return null;
+
+  try {
     const html = katex.renderToString(sanitizedMath, {
       displayMode,
-      throwOnError: false,
+      throwOnError: true, // Catch errors so we can render clean fallback instead of red error text
       strict: false,
       trust: true
     });
@@ -32,7 +79,12 @@ function renderKatex(math, displayMode = false, key = 0) {
       />
     );
   } catch {
-    return <span key={key}>{math}</span>;
+    // Graceful readable fallback — never show red LaTeX error dumps to candidates
+    return (
+      <span key={key} className="font-medium">
+        {fallbackReadableText(sanitizedMath)}
+      </span>
+    );
   }
 }
 
@@ -59,7 +111,7 @@ function renderFormattedText(rawText) {
     return <span className="whitespace-pre-line leading-relaxed">{str}</span>;
   }
 
-  // 3. Split by $$...$$, \[...\], $...$, and \(...\) blocks cleanly (without breaking nested braces)
+  // 3. Split by $$...$$, \[...\], $...$, and \(...\) blocks cleanly
   const parts = str.split(
     /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|(?<!\\)\$(?:\\.|[^$\\])+?(?<!\\)\$|\\\([\s\S]+?\\\))/g
   );
@@ -82,7 +134,7 @@ function renderFormattedText(rawText) {
           return renderKatex(part.slice(2, -2), false, index);
         }
 
-        // 4. Fallback for stray bare sub/superscript tokens outside $...$ (e.g., cm^2, H_2O)
+        // 4. Fallback for stray bare sub/superscript tokens outside $...$
         const subParts = part.split(
           /([a-zA-Z0-9\])]+(?:[\^_](?:\{[^}]+\}|[0-9a-zA-Z+-]))+)/g
         );
