@@ -42,7 +42,13 @@ router.post("/tests", authenticate, requireAdmin, async (req, res) => {
       ...q,
       questionNumber: index + 1,
       section: q.type === "MCQ" ? "A" : "B",
-      options: q.type === "MCQ" ? q.options : []
+      options: q.type === "MCQ" ? q.options : [],
+      optionImages:
+        q.type === "MCQ"
+          ? Array.isArray(q.optionImages)
+            ? [...q.optionImages, "", "", "", ""].slice(0, 4)
+            : ["", "", "", ""]
+          : []
     }));
 
     const test = await Test.create({
