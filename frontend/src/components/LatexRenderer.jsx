@@ -3,8 +3,14 @@ import katex from "katex";
 
 function renderKatex(math, displayMode = false, key = 0) {
   try {
+    let sanitizedMath = math
+      .trim()
+      // Collapse accidental double backslashes before LaTeX commands (\\frac -> \frac)
+      .replace(/\\\\([a-zA-Z]+)/g, "\\$1")
+      // Normalize non-breaking spaces
+      .replace(/\u00A0/g, " ");
+
     // Escape standalone & characters when not inside a matrix/array environment
-    let sanitizedMath = math.trim();
     if (!/\\begin\{(array|matrix|pmatrix|bmatrix|vmatrix|cases|aligned)\}/.test(sanitizedMath)) {
       sanitizedMath = sanitizedMath.replace(/(?<!\\)&/g, "\\&");
     }
@@ -12,9 +18,16 @@ function renderKatex(math, displayMode = false, key = 0) {
     const html = katex.renderToString(sanitizedMath, {
       displayMode,
       throwOnError: false,
-      strict: false
+      strict: false,
+      trust: true
     });
-    return <span key={key} dangerouslySetInnerHTML={{ __html: html }} />;
+    return (
+      <span
+        key={key}
+        className={displayMode ? "block my-2 overflow-x-auto" : "inline"}
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
   } catch {
     return <span key={key}>{math}</span>;
   }
@@ -29,32 +42,13 @@ function renderFormattedText(rawText) {
 
   // 1. Fix odd/unclosed single $ delimiters
   const withoutDouble = str.replace(/\$\$[\s\S]+?\$\$/g, "");
-  const singleDollarCount = (withoutDouble.match(/\$/g) || []).length;
+  const singleDollarCount = (withoutDouble.match(/(?<!\\)\$/g) || []).length;
   if (singleDollarCount % 2 === 1) {
     str = `${str}$`;
   }
 
-  // 2. Break out \text{...} / \textrm{...} and plain English words trapped inside inline $...$ math mode
-  str = str.replace(/\$([^$\n]+?)\$/g, (fullMatch, inner) => {
-    let fixed = inner.replace(/\\(?:text|textrm|mbox)\{([^{}]*)\}/g, "$$$1$$");
-
-    fixed = fixed.replace(
-      /(^|\s)([a-zA-Z]{2,}(?:\s+[a-zA-Z]{2,})*)(?=\s|$)/g,
-      (m, leadSpace, words) => {
-        if (/^(sin|cos|tan|cot|sec|csc|log|ln|lim|max|min|det|exp|mod)$/i.test(words.trim())) {
-          return m;
-        }
-        return `$${leadSpace}${words} $`;
-      }
-    );
-    return `$${fixed}$`.replace(/\$\s*\$/g, " ");
-  });
-
-  // Also unwrap any stray \text{...} outside $...$
-  str = str.replace(/\\(?:text|textrm|mbox)\{([^{}]*)\}/g, "$1");
-
-  // 3. If no $ delimiters remain and string has LaTeX commands or bare _ / ^ sub/superscripts, render as math
-  if (!/\$/.test(str)) {
+  // 2. If no $ delimiters exist and string has LaTeX commands or bare _ / ^ sub/superscripts, render as math
+  if (!/(?<!\\)\$/.test(str)) {
     const hasLatexCmd = /\\[a-zA-Z]+|[\^_](?:\{[^}]+\}|[0-9a-zA-Z+-])/.test(str);
     if (hasLatexCmd) {
       return renderKatex(str, false, 0);
@@ -62,8 +56,10 @@ function renderFormattedText(rawText) {
     return <span className="whitespace-pre-line leading-relaxed">{str}</span>;
   }
 
-  // 4. Split by $$...$$ and $...$ blocks
-  const parts = str.split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$)/g);
+  // 3. Split by $$...$$, \[...\], $...$, and \(...\) blocks cleanly (without breaking nested braces)
+  const parts = str.split(
+    /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|(?<!\\)\$(?:\\.|[^$\\])+?(?<!\\)\$|\\\([\s\S]+?\\\))/g
+  );
 
   return (
     <span className="whitespace-pre-line leading-relaxed">
@@ -73,18 +69,24 @@ function renderFormattedText(rawText) {
         if (part.startsWith("$$") && part.endsWith("$$")) {
           return renderKatex(part.slice(2, -2), true, index);
         }
+        if (part.startsWith("\\[") && part.endsWith("\\]")) {
+          return renderKatex(part.slice(2, -2), true, index);
+        }
         if (part.startsWith("$") && part.endsWith("$")) {
           return renderKatex(part.slice(1, -1), false, index);
         }
+        if (part.startsWith("\\(") && part.endsWith("\\)")) {
+          return renderKatex(part.slice(2, -2), false, index);
+        }
 
-        // 5. Fallback for any stray \command or bare sub/superscript token outside $...$
+        // 4. Fallback for stray bare sub/superscript tokens outside $...$ (e.g., cm^2, H_2O)
         const subParts = part.split(
-          /(\\[a-zA-Z]{2,}(?:\{[^}]*\})*(?:\^\{[^}]*\}|\^[0-9a-zA-Z+-]+|_\{[^}]*\}|_[0-9a-zA-Z+-]+|\([^)]*\))*|[a-zA-Z0-9\])]+(?:[\^_](?:\{[^}]+\}|[0-9a-zA-Z+-]))+)/g
+          /([a-zA-Z0-9\])]+(?:[\^_](?:\{[^}]+\}|[0-9a-zA-Z+-]))+)/g
         );
         return (
           <span key={index}>
             {subParts.map((sub, sIdx) =>
-              sub.startsWith("\\") || /[\^_](?:\{[^}]+\}|[0-9a-zA-Z+-])/.test(sub)
+              /[\^_](?:\{[^}]+\}|[0-9a-zA-Z+-])/.test(sub)
                 ? renderKatex(sub, false, `${index}-${sIdx}`)
                 : <span key={`${index}-${sIdx}`}>{sub}</span>
             )}
