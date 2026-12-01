@@ -8,6 +8,7 @@ function cleanLatex(str) {
   return String(str)
     .replace(/\$\$([\s\S]+?)\$\$/g, "$$$1$$") // Convert $$...$$ to single $...$
     .replace(/\\\\([a-zA-Z]+)/g, "\\$1")      // Collapse \\frac -> \frac
+    .replace(/([\^_])(\\[a-zA-Z]+)/g, "$1{$2}") // Fix 140^\circ -> 140^{\circ}
     .replace(/\\n/g, "\n")                    // Convert literal \n to newline
     .replace(/\u00A0/g, " ")                  // Normalize non-breaking spaces
     .trim();
@@ -43,16 +44,21 @@ const extractionSchema = {
           },
           sourcePageNumber: {
             type: "integer",
-            description: "1-based page number in the PDF where this question appears."
+            description: "1-based page number in the PDF where the question statement/diagram appears."
           },
           diagramBox: {
             type: "array",
             items: { type: "integer" },
-            description: "If hasDiagram is true, normalized bounding box [ymin, xmin, ymax, xmax] (0 to 1000 scale) tightly enclosing ONLY the question diagram/figure on sourcePageNumber. Empty array [] if no diagram."
+            description: "If hasDiagram is true, normalized bounding box [ymin, xmin, ymax, xmax] (0 to 1000 scale) enclosing the ENTIRE question diagram/reaction/structure including all top and bottom functional groups on sourcePageNumber. Empty array [] if no diagram."
           },
           hasOptionDiagrams: {
             type: "boolean",
             description: "True if the MCQ options (A, B, C, D) contain drawn 2D chemical ring/skeletal structures, graphs, circuits, or figures."
+          },
+          optionPageNumbers: {
+            type: "array",
+            items: { type: "integer" },
+            description: "If hasOptionDiagrams is true, array of 4 1-based page numbers [pageA, pageB, pageC, pageD] indicating which PDF page each option diagram is located on (handles questions split across a page break). Empty array [] if hasOptionDiagrams is false."
           },
           optionDiagramBoxes: {
             type: "array",
@@ -60,7 +66,7 @@ const extractionSchema = {
               type: "array",
               items: { type: "integer" }
             },
-            description: "If hasOptionDiagrams is true, array of 4 normalized bounding boxes [ymin, xmin, ymax, xmax] (0 to 1000 scale) for options A, B, C, D in order completely enclosing the entire structure and all outer substituents/labels with comfortable margin (use [] for any option without a diagram). Empty array [] if hasOptionDiagrams is false."
+            description: "If hasOptionDiagrams is true, array of 4 normalized bounding boxes [ymin, xmin, ymax, xmax] (0 to 1000 scale) for options A, B, C, D on their respective optionPageNumbers, enclosing the ENTIRE chemical structure/figure from top substituent to bottom substituent (excluding page headers/footers). Empty array [] if hasOptionDiagrams is false."
           }
         },
         required: [
@@ -74,6 +80,7 @@ const extractionSchema = {
           "sourcePageNumber",
           "diagramBox",
           "hasOptionDiagrams",
+          "optionPageNumbers",
           "optionDiagramBoxes"
         ]
       }
@@ -112,9 +119,9 @@ async function cropOptionBox(pageBuf, meta, box) {
   const xmin = Math.min(rawX1, rawX2);
   const xmax = Math.max(rawX1, rawX2);
 
-  // Extra vertical and horizontal clearance so outer functional groups, ring vertices, and bond labels are never clipped
-  const padY = Math.max(20, Math.round(meta.height * 0.025));
-  const padX = Math.max(28, Math.round(meta.width * 0.035));
+  // Generous clearance so top/bottom substituents (-OH, -CH3, -OCH3) and side chains are never clipped
+  const padY = Math.max(28, Math.round(meta.height * 0.032));
+  const padX = Math.max(36, Math.round(meta.width * 0.045));
 
   const left = Math.max(0, Math.round((xmin / 1000) * meta.width) - padX);
   const right = Math.min(meta.width, Math.round((xmax / 1000) * meta.width) + padX);
@@ -147,11 +154,15 @@ You are an expert NTA JEE Main exam digitizer. Extract every single question fro
 Rules:
 1. Classify subject strictly as "Physics", "Chemistry", or "Mathematics".
 2. Classify type as "MCQ" (4 options) or "NUMERICAL" (numeric value answer).
-3. Wrap ALL mathematical expressions, fractions, powers, Greek letters, and chemical formulas in BOTH questionText AND every item of options inside single dollar signs ($...$). NEVER use $$...$$. Example: "$\\frac{57}{140}MR^2$".
+3. Wrap ALL mathematical expressions, fractions, powers, Greek letters, and chemical formulas in BOTH questionText AND every item of options inside single dollar signs ($...$). NEVER use $$...$$. Example: "$\\frac{57}{140}MR^2$". Always brace commands after ^ or _ (write "$140^{\\circ}$", NEVER "$140^\\circ$").
 4. Strip leading option labels like "(1)", "(2)", "(A)", "(B)" from option strings.
 5. If an answer key exists in the PDF, map correctAnswer ('0'-'3' for MCQ, or numeric string for NUMERICAL). Otherwise default to '0'.
-6. If a question statement has a diagram, circuit, graph, or 2D chemical ring/skeletal structure: set hasDiagram = true, provide the 1-based sourcePageNumber, and return diagramBox as [ymin, xmin, ymax, xmax] on a 0-1000 normalized scale tightly enclosing ONLY the question figure (do NOT include options A-D inside diagramBox).
-7. If MCQ options (A, B, C, D) contain drawn 2D chemical structures, ring diagrams, graphs, or figures: set hasOptionDiagrams = true and return optionDiagramBoxes with 4 [ymin, xmin, ymax, xmax] bounding boxes (0-1000 scale) completely enclosing each option's entire figure including all outer functional groups, terminal atoms, bond labels, and charges (with comfortable margin so nothing is cut off). NEVER write placeholder text like "Structure A" or "Diagram B" in options; leave the option text empty "" if it is purely a diagram.
+6. If a question statement has a diagram, circuit, graph, or 2D chemical reaction/structure: set hasDiagram = true, provide the 1-based sourcePageNumber, and return diagramBox as [ymin, xmin, ymax, xmax] (0-1000 scale) enclosing the ENTIRE reaction/figure from the highest atom/group to the lowest atom/group (do NOT include options A-D or page headers/footers).
+7. If MCQ options (A, B, C, D) contain drawn 2D chemical structures, ring diagrams, graphs, or figures:
+   - Set hasOptionDiagrams = true.
+   - Return optionPageNumbers with the exact 1-based page number [pageA, pageB, pageC, pageD] for EACH of the 4 options individually (critical when options A-C are at the bottom of one page and option D wraps onto the top of the next page!).
+   - Return optionDiagramBoxes with 4 [ymin, xmin, ymax, xmax] bounding boxes (0-1000 scale) on their respective optionPageNumbers, completely enclosing each option's entire chemical structure from top substituent to bottom substituent while strictly EXCLUDING page header banners (e.g. "IIT Academy", "APEX & STAR") and footer lines.
+   - NEVER write placeholder text like "Structure A" or "Diagram B" in options; leave the option text empty "" if it is purely a diagram.
 8. NEVER wrap English words (like "and", "mass", "is", "of", "the", "then") inside $...$ delimiters. Wrap ONLY mathematical variables, numbers with units/symbols, and equations individually (e.g. write "$2a$ and mass $M$", NEVER "$2a and mass M$").
 9. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
 `;
@@ -211,7 +222,8 @@ Rules:
         const ymin = Math.min(rawY1, rawY2);
         const ymax = Math.max(rawY1, rawY2);
 
-        const padY = Math.round(meta.height * 0.035);
+        // Generous 5.5% vertical padding so top/bottom substituents on reactions are never clipped
+        const padY = Math.round(meta.height * 0.055);
         const left = 0;
         const width = meta.width;
         const top = Math.max(0, Math.round((ymin / 1000) * meta.height) - padY);
@@ -230,13 +242,21 @@ Rules:
       }
     }
 
-    // 2. Crop per-option diagrams (A, B, C, D)
-    if (q.type === "MCQ" && q.hasOptionDiagrams && Array.isArray(q.optionDiagramBoxes) && pageBuf && meta) {
+    // 2. Crop per-option diagrams (A, B, C, D) using per-option page numbers
+    if (q.type === "MCQ" && q.hasOptionDiagrams && Array.isArray(q.optionDiagramBoxes)) {
       for (let optIdx = 0; optIdx < 4; optIdx++) {
         try {
           const box = q.optionDiagramBoxes[optIdx];
-          if (Array.isArray(box) && box.length === 4) {
-            optionImages[optIdx] = await cropOptionBox(pageBuf, meta, box);
+          const optPage =
+            Array.isArray(q.optionPageNumbers) && Number.isInteger(q.optionPageNumbers[optIdx])
+              ? q.optionPageNumbers[optIdx]
+              : q.sourcePageNumber;
+
+          const optPageBuf = pageBuffers[optPage];
+          const optMeta = pageMetas[optPage];
+
+          if (Array.isArray(box) && box.length === 4 && optPageBuf && optMeta) {
+            optionImages[optIdx] = await cropOptionBox(optPageBuf, optMeta, box);
           }
         } catch (optCropErr) {
           console.warn(`Option ${optIdx + 1} crop skipped for Q.${q.questionNumber}:`, optCropErr.message);
