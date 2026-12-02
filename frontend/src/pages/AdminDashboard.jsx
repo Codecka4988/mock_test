@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import axios from "axios";
 import LatexRenderer from "../components/LatexRenderer.jsx";
 import { API_BASE } from "../config.js";
+import { populateDiagramsFromPdf } from "../utils/pdfCropper.js";
 
 export default function AdminDashboard({ user, onLogout }) {
   const [title, setTitle] = useState("JEE Main 2026 Mock Test - Shift 1");
@@ -31,7 +32,7 @@ export default function AdminDashboard({ user, onLogout }) {
     fetchPublishedTests();
   }, []);
 
-  const handleExtractPDF = async (e) => {
+ const handleExtractPDF = async (e) => {
     e.preventDefault();
     if (!pdfFile) return alert("Please select a JEE Main PDF file first.");
     setLoading(true);
@@ -41,7 +42,8 @@ export default function AdminDashboard({ user, onLogout }) {
       const { data } = await axios.post(`${API_BASE}/api/admin/extract-pdf`, formData, {
         headers: { ...authHeaders, "Content-Type": "multipart/form-data" }
       });
-      setQuestions(data.questions || []);
+      const enrichedQuestions = await populateDiagramsFromPdf(pdfFile, data.questions || []);
+      setQuestions(enrichedQuestions);
     } catch (err) {
       alert(err.response?.data?.error || err.response?.data?.message || "PDF extraction failed");
     } finally {
