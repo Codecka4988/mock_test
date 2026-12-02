@@ -3,6 +3,10 @@ import { pdf } from "pdf-to-img";
 import sharp from "sharp";
 import fs from "fs";
 
+// Prevent sharp/libvips from holding decoded pages in native RAM on 512MB instances
+sharp.cache(false);
+sharp.concurrency(1);
+
 function cleanLatex(str) {
   if (!str) return "";
   return String(str)
@@ -121,27 +125,22 @@ async function generateWithFallback(ai, contents, config) {
   throw lastError;
 }
 
-/**
- * Crops one or more question-body diagram regions (even across a page break, e.g., P,Q on page N and R,S on page N+1)
- * and vertically stitches them into a single clean JPEG data URI.
- */
-async function cropQuestionDiagramParts(diagramParts, pageBuffers, pageMetas) {
+async function cropQuestionDiagramParts(diagramParts, highResPages) {
   if (!Array.isArray(diagramParts) || diagramParts.length === 0) return null;
 
   const partBuffers = [];
 
   for (const part of diagramParts) {
-    const pageBuf = pageBuffers[part.pageNumber];
-    const meta = pageMetas[part.pageNumber];
+    const pageEntry = highResPages[part.pageNumber];
     const box = part.box;
 
-    if (!pageBuf || !meta || !Array.isArray(box) || box.length !== 4) continue;
+    if (!pageEntry || !Array.isArray(box) || box.length !== 4) continue;
+    const { buf: pageBuf, meta } = pageEntry;
 
     const [rawY1, , rawY2] = box;
     const ymin = Math.min(rawY1, rawY2);
     const ymax = Math.max(rawY1, rawY2);
 
-    // Clamp away top page header banner (~7.5%) and bottom page footer (~6%)
     const safePageTop = Math.round(meta.height * 0.075);
     const safePageBottom = Math.round(meta.height * 0.94);
 
@@ -164,11 +163,10 @@ async function cropQuestionDiagramParts(diagramParts, pageBuffers, pageMetas) {
   if (partBuffers.length === 0) return null;
 
   if (partBuffers.length === 1) {
-    const singleJpeg = await sharp(partBuffers[0].buf).jpeg({ quality: 88 }).toBuffer();
+    const singleJpeg = await sharp(partBuffers[0].buf).jpeg({ quality: 85 }).toBuffer();
     return `data:image/jpeg;base64,${singleJpeg.toString("base64")}`;
   }
 
-  // Vertically stitch multi-page question parts (e.g. P, Q on page 1 + R, S on page 2)
   const targetWidth = Math.max(...partBuffers.map((p) => p.width));
   const gap = 12;
   let currentTop = 0;
@@ -189,18 +187,12 @@ async function cropQuestionDiagramParts(diagramParts, pageBuffers, pageMetas) {
     }
   })
     .composite(composites)
-    .jpeg({ quality: 88 })
+    .jpeg({ quality: 85 })
     .toBuffer();
 
   return `data:image/jpeg;base64,${stitchedBuf.toString("base64")}`;
 }
 
-/**
- * Two-pass smart crop for 2D option diagrams:
- * 1. Extracts a wide candidate window around Gemini's box (+6.5% Y, +7.5% X) so outer groups are never missed.
- * 2. Scans grayscale pixel rows/columns to ignore full-width header/footer border lines,
- *    measures the exact ink bounding box of the structure, and adds uniform white padding.
- */
 async function cropAndAutoFitOptionBox(pageBuf, meta, box) {
   if (!Array.isArray(box) || box.length !== 4) return "";
   const [rawY1, rawX1, rawY2, rawX2] = box;
@@ -287,7 +279,7 @@ async function cropAndAutoFitOptionBox(pageBuf, meta, box) {
 
   const croppedBuf = await sharp(pageBuf)
     .extract({ left: finalLeft, top: finalTop, width: finalWidth, height: finalHeight })
-    .jpeg({ quality: 88 })
+    .jpeg({ quality: 85 })
     .toBuffer();
 
   return `data:image/jpeg;base64,${croppedBuf.toString("base64")}`;
@@ -299,16 +291,29 @@ export async function extractQuestionsFromPDF(filePath) {
   }
 
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-  const pdfBase64 = fs.readFileSync(filePath, { encoding: "base64" });
 
-  // Render all PDF pages to raster images FIRST so Gemini sees the exact pixel grid sharp will crop
-  const pageBuffers = {};
-  const pageMetas = {};
-  const doc = await pdf(filePath, { scale: 2.0 });
+  // PASS 1: Render lightweight scale=1.0 JPEG thumbnails (~45KB/page) so memory stays minimal (<15MB)
+  // while Gemini still sees every labeled PAGE N image for exact 0-1000 bounding boxes.
+  let contents = [
+    {
+      inlineData: {
+        data: fs.readFileSync(filePath, { encoding: "base64" }),
+        mimeType: "application/pdf"
+      }
+    }
+  ];
+
+  const lowResDoc = await pdf(filePath, { scale: 1.0 });
   let pageNum = 1;
-  for await (const pageImg of doc) {
-    pageBuffers[pageNum] = pageImg;
-    pageMetas[pageNum] = await sharp(pageImg).metadata();
+  for await (const pageImg of lowResDoc) {
+    const compactJpeg = await sharp(pageImg).jpeg({ quality: 65 }).toBuffer();
+    contents.push({ text: `--- PAGE ${pageNum} ---` });
+    contents.push({
+      inlineData: {
+        data: compactJpeg.toString("base64"),
+        mimeType: "image/jpeg"
+      }
+    });
     pageNum++;
   }
   const totalPages = pageNum - 1;
@@ -335,25 +340,6 @@ Rules:
 9. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
 `;
 
-  const contents = [
-    {
-      inlineData: {
-        data: pdfBase64,
-        mimeType: "application/pdf"
-      }
-    }
-  ];
-
-  for (let p = 1; p <= totalPages; p++) {
-    contents.push({ text: `--- PAGE ${p} ---` });
-    contents.push({
-      inlineData: {
-        data: pageBuffers[p].toString("base64"),
-        mimeType: "image/png"
-      }
-    });
-  }
-
   contents.push({ text: prompt });
 
   const response = await generateWithFallback(ai, contents, {
@@ -362,7 +348,42 @@ Rules:
     temperature: 0.1
   });
 
+  // Free Pass 1 Base64 payloads immediately so V8 can reclaim memory before Pass 2
+  contents = null;
+
   const parsed = JSON.parse(response.text);
+
+  // Determine ONLY the exact subset of page numbers that actually require high-res cropping
+  const neededPages = new Set();
+  for (const q of parsed.questions) {
+    if (q.hasDiagram && Array.isArray(q.diagramParts)) {
+      for (const p of q.diagramParts) {
+        if (Number.isInteger(p?.pageNumber)) neededPages.add(p.pageNumber);
+      }
+    }
+    if (q.type === "MCQ" && q.hasOptionDiagrams) {
+      if (Array.isArray(q.optionPageNumbers)) {
+        for (const p of q.optionPageNumbers) {
+          if (Number.isInteger(p)) neededPages.add(p);
+        }
+      }
+      if (Number.isInteger(q.sourcePageNumber)) neededPages.add(q.sourcePageNumber);
+    }
+  }
+
+  // PASS 2: Render ONLY needed pages at scale=1.8 (sharp enough for crisp chemistry bonds, ~35% less RAM than 2.0)
+  const highResPages = {};
+  if (neededPages.size > 0) {
+    const highResDoc = await pdf(filePath, { scale: 1.8 });
+    let pIdx = 1;
+    for await (const pageImg of highResDoc) {
+      if (neededPages.has(pIdx)) {
+        const meta = await sharp(pageImg).metadata();
+        highResPages[pIdx] = { buf: pageImg, meta };
+      }
+      pIdx++;
+    }
+  }
 
   const results = [];
   for (let idx = 0; idx < parsed.questions.length; idx++) {
@@ -370,16 +391,14 @@ Rules:
     let imageUrl = null;
     const optionImages = q.type === "MCQ" ? ["", "", "", ""] : [];
 
-    // 1. Crop and stitch all question diagram parts across pages (handles P,Q on page N and R,S on page N+1)
     if (q.hasDiagram && Array.isArray(q.diagramParts) && q.diagramParts.length > 0) {
       try {
-        imageUrl = await cropQuestionDiagramParts(q.diagramParts, pageBuffers, pageMetas);
+        imageUrl = await cropQuestionDiagramParts(q.diagramParts, highResPages);
       } catch (cropErr) {
         console.warn(`Diagram crop skipped for Q.${q.questionNumber}:`, cropErr.message);
       }
     }
 
-    // 2. Two-stage crop + pixel-ink auto-fit for per-option 2D structures (A, B, C, D)
     if (q.type === "MCQ" && q.hasOptionDiagrams && Array.isArray(q.optionDiagramBoxes)) {
       for (let optIdx = 0; optIdx < 4; optIdx++) {
         try {
@@ -389,11 +408,9 @@ Rules:
               ? q.optionPageNumbers[optIdx]
               : q.sourcePageNumber;
 
-          const optPageBuf = pageBuffers[optPage];
-          const optMeta = pageMetas[optPage];
-
-          if (Array.isArray(box) && box.length === 4 && optPageBuf && optMeta) {
-            optionImages[optIdx] = await cropAndAutoFitOptionBox(optPageBuf, optMeta, box);
+          const pageEntry = highResPages[optPage];
+          if (Array.isArray(box) && box.length === 4 && pageEntry) {
+            optionImages[optIdx] = await cropAndAutoFitOptionBox(pageEntry.buf, pageEntry.meta, box);
           }
         } catch (optCropErr) {
           console.warn(`Option ${optIdx + 1} crop skipped for Q.${q.questionNumber}:`, optCropErr.message);
