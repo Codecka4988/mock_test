@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import axios from "axios";
 import LatexRenderer from "../components/LatexRenderer.jsx";
 import { API_BASE } from "../config.js";
-import { populateDiagramsFromPdf } from "../utils/pdfCropper.js";
+import { populateDiagramsFromPdf, extractPagesTextFromPdf } from "../utils/pdfCropper.js";
 
 export default function AdminDashboard({ user, onLogout }) {
   const [title, setTitle] = useState("JEE Main 2026 Mock Test - Shift 1");
@@ -32,20 +32,31 @@ export default function AdminDashboard({ user, onLogout }) {
     fetchPublishedTests();
   }, []);
 
- const handleExtractPDF = async (e) => {
+  const handleExtractPDF = async (e) => {
     e.preventDefault();
     if (!pdfFile) return alert("Please select a JEE Main PDF file first.");
     setLoading(true);
     try {
+      const pages = await extractPagesTextFromPdf(pdfFile);
       const formData = new FormData();
-      formData.append("pdf", pdfFile);
+      formData.append("pages", JSON.stringify(pages));
+
       const { data } = await axios.post(`${API_BASE}/api/admin/extract-pdf`, formData, {
-        headers: { ...authHeaders, "Content-Type": "multipart/form-data" }
+        headers: { ...authHeaders, "Content-Type": "multipart/form-data" },
+        timeout: 120000
       });
-      const enrichedQuestions = await populateDiagramsFromPdf(pdfFile, data.questions || []);
-      setQuestions(enrichedQuestions);
+
+      const rawQuestions = data.questions || [];
+      try {
+        const enrichedQuestions = await populateDiagramsFromPdf(pdfFile, rawQuestions);
+        setQuestions(enrichedQuestions);
+      } catch (cropErr) {
+        console.error("Browser diagram crop error:", cropErr);
+        alert(`Questions extracted, but diagram cropping hit an error: ${cropErr.message}`);
+        setQuestions(rawQuestions);
+      }
     } catch (err) {
-      alert(err.response?.data?.error || err.response?.data?.message || "PDF extraction failed");
+      alert(err.response?.data?.error || err.response?.data?.message || err.message || "PDF extraction failed");
     } finally {
       setLoading(false);
     }
