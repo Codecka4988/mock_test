@@ -252,7 +252,22 @@ export async function extractPagesTextFromPdf(pdfFile) {
     }
     if (currentLine.length > 0) lines.push(currentLine.join(" "));
 
-    pages.push({ pageNumber: pageNum, text: lines.join("\n") });
+    const extractedText = lines.join("\n").trim();
+
+    if (extractedText.length >= 40) {
+      pages.push({ pageNumber: pageNum, text: extractedText });
+    } else {
+      const viewport = page.getViewport({ scale: 1.5 });
+      const canvas = document.createElement("canvas");
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      const imageBase64 = canvas.toDataURL("image/jpeg", 0.82).split(",")[1];
+      pages.push({ pageNumber: pageNum, text: "", imageBase64 });
+    }
   }
 
   return pages;
