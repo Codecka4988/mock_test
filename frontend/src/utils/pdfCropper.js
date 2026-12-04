@@ -228,3 +228,32 @@ export async function populateDiagramsFromPdf(pdfFile, extractedQuestions) {
     };
   });
 }
+
+export async function extractPagesTextFromPdf(pdfFile) {
+  const arrayBuffer = await pdfFile.arrayBuffer();
+  const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+  const pages = [];
+
+  for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
+    const page = await pdfDoc.getPage(pageNum);
+    const textContent = await page.getTextContent();
+    let lastY = null;
+    const lines = [];
+    let currentLine = [];
+
+    for (const item of textContent.items) {
+      const y = Math.round(item.transform[5]);
+      if (lastY !== null && Math.abs(y - lastY) > 6) {
+        lines.push(currentLine.join(" "));
+        currentLine = [];
+      }
+      currentLine.push(item.str);
+      lastY = y;
+    }
+    if (currentLine.length > 0) lines.push(currentLine.join(" "));
+
+    pages.push({ pageNumber: pageNum, text: lines.join("\n") });
+  }
+
+  return pages;
+}
