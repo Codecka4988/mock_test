@@ -2,7 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 import { PDFDocument } from "pdf-lib";
 import fs from "fs";
 
-function cleanLatex(str) {
+function cleanLatex(str) { 
   if (!str) return "";
   return String(str)
     .replace(/\$\$([\s\S]+?)\$\$/g, "$$$1$$") // Convert $$...$$ to single $...$
