@@ -1,4 +1,5 @@
 import { GoogleGenAI } from "@google/genai";
+import { PDFDocument } from "pdf-lib";
 import fs from "fs";
 
 function cleanLatex(str) {
@@ -100,11 +101,11 @@ const extractionSchema = {
 
 async function generateWithFallback(ai, contents, config) {
   const models = [
-    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
-    "gemini-4-neon",
-    "gemini-3.8-flash",
-    "gemini-2.5-flash"
+    "gemini-2.5-flash",
+    "gemini-3.5-flash",
+    "gemini-4-hydrogen",
+    "gemini-4-neon"
   ];
   let lastError;
 
@@ -126,15 +127,17 @@ async function generateWithFallback(ai, contents, config) {
           msg.includes("500") ||
           msg.includes("overloaded");
 
+        console.warn(`Model ${model} error (attempt ${attempt}):`, msg.slice(0, 220));
+
         if (isNotFound) {
-          console.warn(`Model ${model} unavailable (404), switching to next fallback model...`);
-          break;
+          break; // Immediately skip retired/unavailable model
         }
 
         if (!isTransient) throw err;
 
-        console.warn(`Model ${model} busy (attempt ${attempt}), retrying...`);
-        await new Promise((r) => setTimeout(r, attempt * 1500));
+        // Jittered backoff (3.5-4.5s on attempt 1, 7-8s on attempt 2) to let 503/429 spikes clear
+        const delayMs = attempt * 3500 + Math.floor(Math.random() * 1000);
+        await new Promise((r) => setTimeout(r, delayMs));
       }
     }
   }
@@ -147,10 +150,27 @@ export async function extractQuestionsFromPDF(filePath) {
   }
 
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-  const pdfBase64 = fs.readFileSync(filePath, { encoding: "base64" });
+  const rawBytes = fs.readFileSync(filePath);
+  const srcDoc = await PDFDocument.load(rawBytes);
+  const totalPages = srcDoc.getPageCount();
 
-  const prompt = `
-You are an expert NTA JEE Main exam digitizer. Extract every single question from the attached PDF accurately, paying careful attention to questions that span across a page break.
+  const CHUNK_SIZE = 5; // 5 pages per request avoids 503 timeouts & free-tier TPM limits
+  const allQuestions = [];
+
+  for (let startIdx = 0; startIdx < totalPages; startIdx += CHUNK_SIZE) {
+    const endIdx = Math.min(startIdx + CHUNK_SIZE, totalPages);
+    const chunkDoc = await PDFDocument.create();
+    const pageIndices = [];
+    for (let i = startIdx; i < endIdx; i++) pageIndices.push(i);
+
+    const copiedPages = await chunkDoc.copyPages(srcDoc, pageIndices);
+    copiedPages.forEach((p) => chunkDoc.addPage(p));
+    const chunkBase64 = Buffer.from(await chunkDoc.save()).toString("base64");
+
+    const pageOffset = startIdx; // Add to 1-based local slice page to get global PDF page
+
+    const prompt = `
+You are an expert NTA JEE Main exam digitizer. Extract every single question from this PDF slice (which corresponds to original PDF pages ${startIdx + 1} to ${endIdx}), paying careful attention to questions that span across a page break.
 
 Rules:
 1. Classify subject strictly as "Physics", "Chemistry", or "Mathematics".
@@ -160,61 +180,81 @@ Rules:
 5. Strip leading option labels like "(1)", "(2)", "(A)", "(B)" from option strings.
 6. If an answer key exists in the PDF, map correctAnswer ('0'-'3' for MCQ, or numeric string for NUMERICAL). Otherwise default to '0'.
 7. Question Diagrams (Single or Multi-Page): If a question statement (including sub-items P, Q, R, S) has diagrams, circuits, graphs, or 2D chemical structures:
-   - Set hasDiagram = true and set sourcePageNumber to the first 1-based page number where it appears.
-   - Populate diagramParts with { pageNumber, box: [ymin, xmin, ymax, xmax] } (0-1000 scale) for EVERY page containing part of the question's diagrams/structures (e.g., if P, Q are on page 10 and R, S are on page 11, include one entry for page 10 enclosing P, Q and one entry for page 11 enclosing R, S, strictly excluding page headers/footers and final MCQ options).
+   - Set hasDiagram = true and set sourcePageNumber to the first 1-based page number WITHIN THIS SLICE (1 to ${endIdx - startIdx}) where it appears.
+   - Populate diagramParts with { pageNumber, box: [ymin, xmin, ymax, xmax] } (0-1000 scale, using 1-based pageNumber WITHIN THIS SLICE) for EVERY page containing part of the question's diagrams/structures (strictly excluding page headers/footers and final MCQ options).
 8. Option 2D Structures / Diagrams: If MCQ options (A, B, C, D) contain drawn 2D chemical structures, ring diagrams, graphs, or figures:
    - Set hasOptionDiagrams = true.
-   - Set optionPageNumbers to [pageA, pageB, pageC, pageD] matching the exact 1-based page number where each option structure is drawn (critical when A-C are at the bottom of one page and D is at the top of the next page).
+   - Set optionPageNumbers to [pageA, pageB, pageC, pageD] matching the exact 1-based page number WITHIN THIS SLICE (1 to ${endIdx - startIdx}) where each option structure is drawn.
    - Measure optionDiagramBoxes [ymin, xmin, ymax, xmax] (0-1000 scale) on each option's page so the box completely encloses the ENTIRE 2D chemical structure from top-most substituent to bottom-most substituent and left-most atom to right-most atom, while strictly staying BELOW the top page header line and ABOVE the bottom page footer line.
    - NEVER write placeholder text like "Structure A" or "Diagram B" in options; leave the option text empty "" if it is purely a diagram.
 9. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
 `;
 
-  const response = await generateWithFallback(
-    ai,
-    [
+    const response = await generateWithFallback(
+      ai,
+      [
+        {
+          inlineData: {
+            data: chunkBase64,
+            mimeType: "application/pdf"
+          }
+        },
+        { text: prompt }
+      ],
       {
-        inlineData: {
-          data: pdfBase64,
-          mimeType: "application/pdf"
-        }
-      },
-      { text: prompt }
-    ],
-    {
-      responseMimeType: "application/json",
-      responseSchema: extractionSchema,
-      temperature: 0.1,
-      maxOutputTokens: 65536
-    }
-  );
+        responseMimeType: "application/json",
+        responseSchema: extractionSchema,
+        temperature: 0.1,
+        maxOutputTokens: 65536
+      }
+    );
 
-  const parsed = JSON.parse(response.text);
+    const parsed = JSON.parse(response.text);
 
-  return parsed.questions.map((q, idx) => {
-    const cleanedOptions =
-      q.type === "MCQ"
-        ? (q.options.length === 4 ? q.options : [...q.options, "", "", "", ""].slice(0, 4)).map(cleanLatex)
+    for (const q of parsed.questions || []) {
+      const globalSourcePage = (q.sourcePageNumber || 1) + pageOffset;
+
+      const globalDiagramParts = Array.isArray(q.diagramParts)
+        ? q.diagramParts.map((part) => ({
+            pageNumber: (part.pageNumber || 1) + pageOffset,
+            box: part.box
+          }))
         : [];
 
-    return {
-      questionNumber: q.questionNumber || idx + 1,
-      subject: q.subject,
-      section: q.type === "MCQ" ? "A" : "B",
-      type: q.type,
-      questionText: cleanLatex(q.questionText),
-      options: cleanedOptions,
-      optionImages: q.type === "MCQ" ? ["", "", "", ""] : [],
-      correctAnswer: String(q.correctAnswer ?? "0").trim(),
-      marksPositive: 4,
-      marksNegative: -1,
-      hasDiagram: Boolean(q.hasDiagram),
-      sourcePageNumber: q.sourcePageNumber || 1,
-      diagramParts: Array.isArray(q.diagramParts) ? q.diagramParts : [],
-      hasOptionDiagrams: Boolean(q.hasOptionDiagrams),
-      optionPageNumbers: Array.isArray(q.optionPageNumbers) ? q.optionPageNumbers : [],
-      optionDiagramBoxes: Array.isArray(q.optionDiagramBoxes) ? q.optionDiagramBoxes : [],
-      imageUrl: null
-    };
-  });
+      const globalOptionPages = Array.isArray(q.optionPageNumbers)
+        ? q.optionPageNumbers.map((p) => (Number.isInteger(p) ? p + pageOffset : globalSourcePage))
+        : [];
+
+      const cleanedOptions =
+        q.type === "MCQ"
+          ? (q.options.length === 4 ? q.options : [...q.options, "", "", "", ""].slice(0, 4)).map(cleanLatex)
+          : [];
+
+      allQuestions.push({
+        questionNumber: q.questionNumber || allQuestions.length + 1,
+        subject: q.subject,
+        section: q.type === "MCQ" ? "A" : "B",
+        type: q.type,
+        questionText: cleanLatex(q.questionText),
+        options: cleanedOptions,
+        optionImages: q.type === "MCQ" ? ["", "", "", ""] : [],
+        correctAnswer: String(q.correctAnswer ?? "0").trim(),
+        marksPositive: 4,
+        marksNegative: -1,
+        hasDiagram: Boolean(q.hasDiagram),
+        sourcePageNumber: globalSourcePage,
+        diagramParts: globalDiagramParts,
+        hasOptionDiagrams: Boolean(q.hasOptionDiagrams),
+        optionPageNumbers: globalOptionPages,
+        optionDiagramBoxes: Array.isArray(q.optionDiagramBoxes) ? q.optionDiagramBoxes : [],
+        imageUrl: null
+      });
+    }
+
+    if (endIdx < totalPages) {
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+
+  return allQuestions;
 }
