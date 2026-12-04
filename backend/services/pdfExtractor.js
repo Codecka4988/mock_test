@@ -2,7 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 import { PDFDocument } from "pdf-lib";
 import fs from "fs";
 
-function cleanLatex(str) { 
+function cleanLatex(str) {
   if (!str) return "";
   return String(str)
     .replace(/\$\$([\s\S]+?)\$\$/g, "$$$1$$") // Convert $$...$$ to single $...$
@@ -101,18 +101,28 @@ const extractionSchema = {
 
 async function generateWithFallback(ai, contents, config) {
   const models = [
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
     "gemini-3.5-flash",
     "gemini-4-hydrogen",
-    "gemini-4-neon"
+    "gemini-4-neon",
+    "gemini-3.5-flash-lite"
   ];
   let lastError;
 
   for (const model of models) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        return await ai.models.generateContent({ model, contents, config });
+        const response = await ai.models.generateContent({ model, contents, config });
+        const rawText =
+          response?.text ||
+          response?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") ||
+          "";
+
+        if (!rawText || !rawText.trim()) {
+          const finishReason = response?.candidates?.[0]?.finishReason || "EMPTY";
+          throw new Error(`Empty model response (finishReason: ${finishReason})`);
+        }
+
+        return JSON.parse(rawText);
       } catch (err) {
         lastError = err;
         const msg = String(err.message || "");
@@ -125,7 +135,9 @@ async function generateWithFallback(ai, contents, config) {
           msg.includes("UNAVAILABLE") ||
           msg.includes("429") ||
           msg.includes("500") ||
-          msg.includes("overloaded");
+          msg.includes("overloaded") ||
+          msg.includes("Empty model response") ||
+          err instanceof SyntaxError;
 
         console.warn(`Model ${model} error (attempt ${attempt}):`, msg.slice(0, 220));
 
@@ -135,8 +147,7 @@ async function generateWithFallback(ai, contents, config) {
 
         if (!isTransient) throw err;
 
-        // Jittered backoff (3.5-4.5s on attempt 1, 7-8s on attempt 2) to let 503/429 spikes clear
-        const delayMs = attempt * 3500 + Math.floor(Math.random() * 1000);
+        const delayMs = attempt * 3000 + Math.floor(Math.random() * 1000);
         await new Promise((r) => setTimeout(r, delayMs));
       }
     }
@@ -154,7 +165,7 @@ export async function extractQuestionsFromPDF(filePath) {
   const srcDoc = await PDFDocument.load(rawBytes);
   const totalPages = srcDoc.getPageCount();
 
-  const CHUNK_SIZE = 5; // 5 pages per request avoids 503 timeouts & free-tier TPM limits
+  const CHUNK_SIZE = 5;
   const allQuestions = [];
 
   for (let startIdx = 0; startIdx < totalPages; startIdx += CHUNK_SIZE) {
@@ -167,7 +178,7 @@ export async function extractQuestionsFromPDF(filePath) {
     copiedPages.forEach((p) => chunkDoc.addPage(p));
     const chunkBase64 = Buffer.from(await chunkDoc.save()).toString("base64");
 
-    const pageOffset = startIdx; // Add to 1-based local slice page to get global PDF page
+    const pageOffset = startIdx;
 
     const prompt = `
 You are an expert NTA JEE Main exam digitizer. Extract every single question from this PDF slice (which corresponds to original PDF pages ${startIdx + 1} to ${endIdx}), paying careful attention to questions that span across a page break.
@@ -188,9 +199,10 @@ Rules:
    - Measure optionDiagramBoxes [ymin, xmin, ymax, xmax] (0-1000 scale) on each option's page so the box completely encloses the ENTIRE 2D chemical structure from top-most substituent to bottom-most substituent and left-most atom to right-most atom, while strictly staying BELOW the top page header line and ABOVE the bottom page footer line.
    - NEVER write placeholder text like "Structure A" or "Diagram B" in options; leave the option text empty "" if it is purely a diagram.
 9. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
+10. If this slice contains only instructions or an answer key with no questions, return {"questions": []}.
 `;
 
-    const response = await generateWithFallback(
+    const parsed = await generateWithFallback(
       ai,
       [
         {
@@ -209,9 +221,7 @@ Rules:
       }
     );
 
-    const parsed = JSON.parse(response.text);
-
-    for (const q of parsed.questions || []) {
+    for (const q of parsed?.questions || []) {
       const globalSourcePage = (q.sourcePageNumber || 1) + pageOffset;
 
       const globalDiagramParts = Array.isArray(q.diagramParts)
