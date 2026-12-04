@@ -9,14 +9,17 @@ import { extractQuestionsFromPDF } from "../services/pdfExtractor.js";
 const router = express.Router();
 const upload = multer({
   dest: "uploads/",
-  limits: { fileSize: 25 * 1024 * 1024 },
+  limits: {
+    fileSize: 25 * 1024 * 1024,
+    fieldSize: 25 * 1024 * 1024
+  },
   fileFilter: (req, file, cb) => {
     if (file.mimetype === "application/pdf") cb(null, true);
     else cb(new Error("Only PDF files are allowed"));
   }
 });
 
-// Step 1: Extract questions via Gemini from browser-extracted text pages (or PDF fallback)
+// Step 1: Extract questions via Gemini from browser-extracted text/image pages (or PDF fallback)
 router.post("/extract-pdf", authenticate, requireAdmin, upload.single("pdf"), async (req, res) => {
   if (!req.file && !req.body.pages) {
     return res.status(400).json({ error: "Extracted PDF pages or PDF file is required" });
