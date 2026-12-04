@@ -102,9 +102,8 @@ const extractionSchema = {
 async function generateWithFallback(ai, contents, config) {
   const models = [
     "gemini-3.5-flash",
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-3.5-flash-lite"
+    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen"
   ];
   let lastError;
 
@@ -126,10 +125,12 @@ async function generateWithFallback(ai, contents, config) {
       } catch (err) {
         lastError = err;
         const msg = String(err.message || "");
+        const isRecitation = msg.includes("RECITATION");
         const isNotFound =
           msg.includes("404") ||
           msg.includes("NOT_FOUND") ||
           msg.includes("no longer available");
+        const isQuotaZero = msg.includes("429") && msg.includes("limit: 0");
         const isTransient =
           msg.includes("503") ||
           msg.includes("UNAVAILABLE") ||
@@ -141,13 +142,18 @@ async function generateWithFallback(ai, contents, config) {
 
         console.warn(`Model ${model} error (attempt ${attempt}):`, msg.slice(0, 220));
 
-        if (isNotFound) {
-          break; // Immediately skip retired/unavailable model
+        // Fail fast on RECITATION so we never burn extra tokens in retry/model loops
+        if (isRecitation) {
+          throw err;
+        }
+
+        if (isNotFound || isQuotaZero) {
+          break; // Immediately skip unavailable or zero-quota model
         }
 
         if (!isTransient) throw err;
 
-        const delayMs = attempt * 3000 + Math.floor(Math.random() * 1000);
+        const delayMs = attempt * 2500 + Math.floor(Math.random() * 1000);
         await new Promise((r) => setTimeout(r, delayMs));
       }
     }
@@ -165,7 +171,7 @@ export async function extractQuestionsFromPDF(filePath) {
   const srcDoc = await PDFDocument.load(rawBytes);
   const totalPages = srcDoc.getPageCount();
 
-  const CHUNK_SIZE = 5;
+  const CHUNK_SIZE = 3;
   const allQuestions = [];
 
   for (let startIdx = 0; startIdx < totalPages; startIdx += CHUNK_SIZE) {
@@ -181,12 +187,12 @@ export async function extractQuestionsFromPDF(filePath) {
     const pageOffset = startIdx;
 
     const prompt = `
-You are an expert NTA JEE Main exam digitizer. Extract every single question from this PDF slice (which corresponds to original PDF pages ${startIdx + 1} to ${endIdx}), paying careful attention to questions that span across a page break.
+Convert the STEM practice problems in this PDF slice (which corresponds to original PDF pages ${startIdx + 1} to ${endIdx}) into normalized KaTeX JSON with diagram bounding boxes, paying careful attention to questions that span across a page break.
 
 Rules:
 1. Classify subject strictly as "Physics", "Chemistry", or "Mathematics".
 2. Classify type as "MCQ" (4 options) or "NUMERICAL" (numeric value answer).
-3. Complete Cross-Page Question Extraction: Many questions contain 4 sub-statements/reactions/structures labeled (P), (Q), (R), (S) (or I, II, III, IV) inside the question body before the 4 MCQ options (1)-(4) or (A)-(D). If (P), (Q) are at the bottom of page N and (R), (S) continue onto the top of page N+1, you MUST extract ALL FOUR (P, Q, R, and S) into questionText and include BOTH pages in diagramParts! Never stop at (Q).
+3. Complete Cross-Page Question Extraction: Many questions contain 4 sub-statements/reactions/structures labeled (P), (Q), (R), (S) (or I, II, III, IV) inside the question body before the 4 MCQ options (1)-(4) or (A)-(D). If (P), (Q) are at the bottom of page N and (R), (S) continue onto the top of page N+1, you MUST include ALL FOUR (P, Q, R, and S) in questionText and include BOTH pages in diagramParts! Never stop at (Q).
 4. Wrap ONLY mathematical expressions, fractions, powers, Greek letters, and chemical formulas inside single dollar signs ($...$). NEVER use $$...$$. Always brace commands after ^ or _ (write "$140^{\\circ}$", NEVER "$140^\\circ$"). NEVER wrap full English sentences or multi-step reaction descriptions inside one giant $...$ or \\text{...}.
 5. Strip leading option labels like "(1)", "(2)", "(A)", "(B)" from option strings.
 6. If an answer key exists in the PDF, map correctAnswer ('0'-'3' for MCQ, or numeric string for NUMERICAL). Otherwise default to '0'.
@@ -216,8 +222,7 @@ Rules:
       {
         responseMimeType: "application/json",
         responseSchema: extractionSchema,
-        temperature: 0.1,
-        maxOutputTokens: 65536
+        temperature: 0.35
       }
     );
 
@@ -262,7 +267,7 @@ Rules:
     }
 
     if (endIdx < totalPages) {
-      await new Promise((r) => setTimeout(r, 2000));
+      await new Promise((r) => setTimeout(r, 1500));
     }
   }
 
