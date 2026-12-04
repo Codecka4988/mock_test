@@ -101,8 +101,10 @@ const extractionSchema = {
 
 async function generateWithFallback(ai, contents, config) {
   const models = [
-    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3-flash",
     "gemini-4-hydrogen"
   ];
   let lastError;
@@ -129,18 +131,25 @@ async function generateWithFallback(ai, contents, config) {
       } catch (err) {
         lastError = err;
         const msg = String(err.message || "");
+        const lowerMsg = msg.toLowerCase();
         const isRecitation = msg.includes("RECITATION");
         const isNotFound =
           msg.includes("404") ||
           msg.includes("NOT_FOUND") ||
-          msg.includes("no longer available");
+          lowerMsg.includes("no longer available");
         const isQuotaZero = msg.includes("429") && msg.includes("limit: 0");
         const isTransient =
           msg.includes("503") ||
           msg.includes("UNAVAILABLE") ||
           msg.includes("429") ||
           msg.includes("500") ||
-          msg.includes("overloaded") ||
+          lowerMsg.includes("overloaded") ||
+          lowerMsg.includes("fetch failed") ||
+          lowerMsg.includes("econnreset") ||
+          lowerMsg.includes("etimedout") ||
+          lowerMsg.includes("enotfound") ||
+          lowerMsg.includes("socket") ||
+          lowerMsg.includes("network") ||
           msg.includes("Empty model response") ||
           err instanceof SyntaxError;
 
