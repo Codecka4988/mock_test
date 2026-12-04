@@ -11,6 +11,7 @@ export default function AdminDashboard({ user, onLogout }) {
   const [questions, setQuestions] = useState([]);
   const [publishedTests, setPublishedTests] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [extractStatus, setExtractStatus] = useState("");
   const [publishing, setPublishing] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
 
@@ -36,29 +37,50 @@ export default function AdminDashboard({ user, onLogout }) {
     e.preventDefault();
     if (!pdfFile) return alert("Please select a JEE Main PDF file first.");
     setLoading(true);
+    setExtractStatus("Reading PDF pages locally...");
     try {
-      const pages = await extractPagesTextFromPdf(pdfFile);
-      const formData = new FormData();
-      formData.append("pages", JSON.stringify(pages));
+      const allPages = await extractPagesTextFromPdf(pdfFile);
+      const BATCH_SIZE = 6;
+      const collectedQuestions = [];
 
-      const { data } = await axios.post(`${API_BASE}/api/admin/extract-pdf`, formData, {
-        headers: { ...authHeaders, "Content-Type": "multipart/form-data" },
-        timeout: 120000
-      });
+      for (let i = 0; i < allPages.length; i += BATCH_SIZE) {
+        const batch = allPages.slice(i, i + BATCH_SIZE);
+        const startPage = batch[0].pageNumber;
+        const endPage = batch[batch.length - 1].pageNumber;
+        setExtractStatus(`Extracting Pages ${startPage}–${endPage} of ${allPages.length} via Gemini...`);
 
-      const rawQuestions = data.questions || [];
+        const formData = new FormData();
+        formData.append("pages", JSON.stringify(batch));
+
+        const { data } = await axios.post(`${API_BASE}/api/admin/extract-pdf`, formData, {
+          headers: { ...authHeaders, "Content-Type": "multipart/form-data" },
+          timeout: 120000
+        });
+
+        if (Array.isArray(data.questions)) {
+          collectedQuestions.push(...data.questions);
+        }
+      }
+
+      const renumberedQuestions = collectedQuestions.map((q, idx) => ({
+        ...q,
+        questionNumber: idx + 1
+      }));
+
+      setExtractStatus("Cropping diagrams from PDF pages...");
       try {
-        const enrichedQuestions = await populateDiagramsFromPdf(pdfFile, rawQuestions);
+        const enrichedQuestions = await populateDiagramsFromPdf(pdfFile, renumberedQuestions);
         setQuestions(enrichedQuestions);
       } catch (cropErr) {
         console.error("Browser diagram crop error:", cropErr);
         alert(`Questions extracted, but diagram cropping hit an error: ${cropErr.message}`);
-        setQuestions(rawQuestions);
+        setQuestions(renumberedQuestions);
       }
     } catch (err) {
       alert(err.response?.data?.error || err.response?.data?.message || err.message || "PDF extraction failed");
     } finally {
       setLoading(false);
+      setExtractStatus("");
     }
   };
 
@@ -265,7 +287,7 @@ export default function AdminDashboard({ user, onLogout }) {
             disabled={loading}
             className="bg-[#337ab7] hover:bg-[#286090] text-white font-bold text-sm px-5 py-2.5 rounded"
           >
-            {loading ? "Extracting Questions & Cropping Diagrams via Gemini..." : "Extract Questions from PDF"}
+            {loading ? (extractStatus || "Extracting Questions & Cropping Diagrams via Gemini...") : "Extract Questions from PDF"}
           </button>
         </form>
 
