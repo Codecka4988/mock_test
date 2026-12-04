@@ -110,7 +110,11 @@ async function generateWithFallback(ai, contents, config) {
   for (const model of models) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const response = await ai.models.generateContent({ model, contents, config });
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          config: { ...config, temperature: attempt === 1 ? 0.4 : 0.65 }
+        });
         const rawText =
           response?.text ||
           response?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") ||
@@ -161,13 +165,95 @@ async function generateWithFallback(ai, contents, config) {
   throw lastError;
 }
 
-export async function extractQuestionsFromPDF(filePath) {
+export async function extractQuestionsFromPDF(input) {
   if (!process.env.GEMINI_API_KEY) {
     throw new Error("GEMINI_API_KEY is missing in backend/.env");
   }
 
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-  const rawBytes = fs.readFileSync(filePath);
+
+  // Path A: Browser-extracted text pages array (bypasses raw PDF RECITATION blocks & saves ~95% tokens)
+  if (Array.isArray(input)) {
+    const CHUNK_SIZE = 4;
+    const allQuestions = [];
+
+    for (let i = 0; i < input.length; i += CHUNK_SIZE) {
+      const slice = input.slice(i, i + CHUNK_SIZE);
+      const sliceText = slice
+        .map((p) => `[PAGE ${p.pageNumber}]\n${p.text}`)
+        .join("\n\n");
+
+      const prompt = `
+Convert the STEM practice problems in these extracted pages into normalized KaTeX JSON, paying careful attention to questions that span across a page break.
+
+Rules:
+1. Classify subject strictly as "Physics", "Chemistry", or "Mathematics".
+2. Classify type as "MCQ" (4 options) or "NUMERICAL" (numeric value answer).
+3. Complete Cross-Page Question Extraction: Many questions contain 4 sub-statements/reactions/structures labeled (P), (Q), (R), (S) (or I, II, III, IV) inside the question body before the 4 MCQ options (1)-(4) or (A)-(D). If (P), (Q) are at the bottom of page N and (R), (S) continue onto the top of page N+1, you MUST include ALL FOUR (P, Q, R, and S) in questionText! Never stop at (Q).
+4. Wrap ONLY mathematical expressions, fractions, powers, Greek letters, and chemical formulas inside single dollar signs ($...$). NEVER use $$...$$. Always brace commands after ^ or _ (write "$140^{\\circ}$", NEVER "$140^\\circ$"). NEVER wrap full English sentences or multi-step reaction descriptions inside one giant $...$ or \\text{...}.
+5. Strip leading option labels like "(1)", "(2)", "(A)", "(B)" from option strings.
+6. If an answer key exists in the text, map correctAnswer ('0'-'3' for MCQ, or numeric string for NUMERICAL). Otherwise default to '0'.
+7. Question Diagrams: If a question statement (including sub-items P, Q, R, S) or its options refer to or require a figure, circuit, graph, or 2D chemical structure:
+   - Set hasDiagram = true and set sourcePageNumber to the exact 1-based [PAGE N] number where it appears.
+   - Populate diagramParts with [{ pageNumber: <page>, box: [120, 40, 880, 960] }] for each page containing part of the question's diagrams/structures.
+   - Set hasOptionDiagrams = false, optionPageNumbers = [], optionDiagramBoxes = [] (leave option text empty "" if an option has no text).
+8. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
+9. If this slice contains only instructions or an answer key with no questions, return {"questions": []}.
+
+${sliceText}
+`;
+
+      const parsed = await generateWithFallback(
+        ai,
+        [{ text: prompt }],
+        {
+          responseMimeType: "application/json",
+          responseSchema: extractionSchema
+        }
+      );
+
+      for (const q of parsed?.questions || []) {
+        const pageNum = q.sourcePageNumber || slice[0]?.pageNumber || 1;
+        const cleanedOptions =
+          q.type === "MCQ"
+            ? (q.options.length === 4 ? q.options : [...q.options, "", "", "", ""].slice(0, 4)).map(cleanLatex)
+            : [];
+
+        allQuestions.push({
+          questionNumber: q.questionNumber || allQuestions.length + 1,
+          subject: q.subject,
+          section: q.type === "MCQ" ? "A" : "B",
+          type: q.type,
+          questionText: cleanLatex(q.questionText),
+          options: cleanedOptions,
+          optionImages: q.type === "MCQ" ? ["", "", "", ""] : [],
+          correctAnswer: String(q.correctAnswer ?? "0").trim(),
+          marksPositive: 4,
+          marksNegative: -1,
+          hasDiagram: Boolean(q.hasDiagram),
+          sourcePageNumber: pageNum,
+          diagramParts: Array.isArray(q.diagramParts) && q.diagramParts.length > 0
+            ? q.diagramParts
+            : q.hasDiagram
+              ? [{ pageNumber: pageNum, box: [120, 40, 880, 960] }]
+              : [],
+          hasOptionDiagrams: Boolean(q.hasOptionDiagrams),
+          optionPageNumbers: Array.isArray(q.optionPageNumbers) ? q.optionPageNumbers : [],
+          optionDiagramBoxes: Array.isArray(q.optionDiagramBoxes) ? q.optionDiagramBoxes : [],
+          imageUrl: null
+        });
+      }
+
+      if (i + CHUNK_SIZE < input.length) {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+    }
+
+    return allQuestions;
+  }
+
+  // Path B: Fallback if raw PDF filePath is passed directly
+  const rawBytes = fs.readFileSync(input);
   const srcDoc = await PDFDocument.load(rawBytes);
   const totalPages = srcDoc.getPageCount();
 
@@ -221,8 +307,7 @@ Rules:
       ],
       {
         responseMimeType: "application/json",
-        responseSchema: extractionSchema,
-        temperature: 0.35
+        responseSchema: extractionSchema
       }
     );
 
