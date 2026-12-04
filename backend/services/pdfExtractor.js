@@ -99,7 +99,13 @@ const extractionSchema = {
 };
 
 async function generateWithFallback(ai, contents, config) {
-  const models = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"];
+  const models = [
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-4-neon",
+    "gemini-3.8-flash",
+    "gemini-2.5-flash"
+  ];
   let lastError;
 
   for (const model of models) {
@@ -109,8 +115,24 @@ async function generateWithFallback(ai, contents, config) {
       } catch (err) {
         lastError = err;
         const msg = String(err.message || "");
-        const isTransient = msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("429");
+        const isNotFound =
+          msg.includes("404") ||
+          msg.includes("NOT_FOUND") ||
+          msg.includes("no longer available");
+        const isTransient =
+          msg.includes("503") ||
+          msg.includes("UNAVAILABLE") ||
+          msg.includes("429") ||
+          msg.includes("500") ||
+          msg.includes("overloaded");
+
+        if (isNotFound) {
+          console.warn(`Model ${model} unavailable (404), switching to next fallback model...`);
+          break;
+        }
+
         if (!isTransient) throw err;
+
         console.warn(`Model ${model} busy (attempt ${attempt}), retrying...`);
         await new Promise((r) => setTimeout(r, attempt * 1500));
       }
@@ -162,7 +184,8 @@ Rules:
     {
       responseMimeType: "application/json",
       responseSchema: extractionSchema,
-      temperature: 0.1
+      temperature: 0.1,
+      maxOutputTokens: 65536
     }
   );
 
