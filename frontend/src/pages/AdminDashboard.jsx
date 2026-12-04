@@ -40,7 +40,8 @@ export default function AdminDashboard({ user, onLogout }) {
     setExtractStatus("Reading PDF pages locally...");
     try {
       const allPages = await extractPagesTextFromPdf(pdfFile);
-      const BATCH_SIZE = 6;
+      const hasScannedImages = allPages.some((p) => Boolean(p.imageBase64));
+      const BATCH_SIZE = hasScannedImages ? 2 : 4;
       const collectedQuestions = [];
 
       for (let i = 0; i < allPages.length; i += BATCH_SIZE) {
@@ -49,17 +50,33 @@ export default function AdminDashboard({ user, onLogout }) {
         const endPage = batch[batch.length - 1].pageNumber;
         setExtractStatus(`Extracting Pages ${startPage}–${endPage} of ${allPages.length} via Gemini...`);
 
-        const formData = new FormData();
-        formData.append("pages", JSON.stringify(batch));
+        try {
+          const formData = new FormData();
+          formData.append("pages", JSON.stringify(batch));
 
-        const { data } = await axios.post(`${API_BASE}/api/admin/extract-pdf`, formData, {
-          headers: { ...authHeaders, "Content-Type": "multipart/form-data" },
-          timeout: 120000
-        });
+          const { data } = await axios.post(`${API_BASE}/api/admin/extract-pdf`, formData, {
+            headers: { ...authHeaders, "Content-Type": "multipart/form-data" },
+            timeout: 120000
+          });
 
-        if (Array.isArray(data.questions)) {
-          collectedQuestions.push(...data.questions);
+          if (Array.isArray(data.questions)) {
+            collectedQuestions.push(...data.questions);
+          }
+        } catch (batchErr) {
+          const batchMsg =
+            batchErr.response?.data?.error ||
+            batchErr.response?.data?.message ||
+            batchErr.message;
+          console.warn(`Pages ${startPage}–${endPage} skipped:`, batchMsg);
+          if (collectedQuestions.length === 0 && i + BATCH_SIZE >= allPages.length) {
+            throw batchErr;
+          }
         }
+      }
+
+      if (collectedQuestions.length === 0) {
+        alert("No questions could be extracted from this PDF. Check that it contains readable questions.");
+        return;
       }
 
       const renumberedQuestions = collectedQuestions.map((q, idx) => ({
