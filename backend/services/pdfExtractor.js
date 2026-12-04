@@ -181,40 +181,57 @@ export async function extractQuestionsFromPDF(input) {
 
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
-  // Path A: Browser-extracted text pages array (bypasses raw PDF RECITATION blocks & saves ~95% tokens)
+  // Path A: Browser-extracted pages array (text for vector PDFs, compact JPEG for scanned PDFs)
   if (Array.isArray(input)) {
-    const CHUNK_SIZE = 4;
+    const hasImages = input.some((p) => Boolean(p.imageBase64));
+    const CHUNK_SIZE = hasImages ? 2 : 4;
     const allQuestions = [];
 
     for (let i = 0; i < input.length; i += CHUNK_SIZE) {
       const slice = input.slice(i, i + CHUNK_SIZE);
-      const sliceText = slice
-        .map((p) => `[PAGE ${p.pageNumber}]\n${p.text}`)
-        .join("\n\n");
+      const contentParts = [];
+
+      for (const p of slice) {
+        if (p.imageBase64) {
+          contentParts.push({ text: `[PAGE ${p.pageNumber}]` });
+          contentParts.push({
+            inlineData: {
+              data: p.imageBase64,
+              mimeType: "image/jpeg"
+            }
+          });
+        } else {
+          contentParts.push({ text: `[PAGE ${p.pageNumber}]\n${p.text}` });
+        }
+      }
 
       const prompt = `
-Convert the STEM practice problems in these extracted pages into normalized KaTeX JSON, paying careful attention to questions that span across a page break.
+Convert the STEM practice problems in these pages into normalized KaTeX JSON, paying careful attention to questions that span across a page break.
 
 Rules:
 1. Classify subject strictly as "Physics", "Chemistry", or "Mathematics".
 2. Classify type as "MCQ" (4 options) or "NUMERICAL" (numeric value answer).
-3. Complete Cross-Page Question Extraction: Many questions contain 4 sub-statements/reactions/structures labeled (P), (Q), (R), (S) (or I, II, III, IV) inside the question body before the 4 MCQ options (1)-(4) or (A)-(D). If (P), (Q) are at the bottom of page N and (R), (S) continue onto the top of page N+1, you MUST include ALL FOUR (P, Q, R, and S) in questionText! Never stop at (Q).
+3. Complete Cross-Page Question Extraction: Many questions contain 4 sub-statements/reactions/structures labeled (P), (Q), (R), (S) (or I, II, III, IV) inside the question body before the 4 MCQ options (1)-(4) or (A)-(D). If (P), (Q) are at the bottom of page N and (R), (S) continue onto the top of page N+1, you MUST include ALL FOUR (P, Q, R, and S) in questionText and include BOTH pages in diagramParts! Never stop at (Q).
 4. Wrap ONLY mathematical expressions, fractions, powers, Greek letters, and chemical formulas inside single dollar signs ($...$). NEVER use $$...$$. Always brace commands after ^ or _ (write "$140^{\\circ}$", NEVER "$140^\\circ$"). NEVER wrap full English sentences or multi-step reaction descriptions inside one giant $...$ or \\text{...}.
 5. Strip leading option labels like "(1)", "(2)", "(A)", "(B)" from option strings.
-6. If an answer key exists in the text, map correctAnswer ('0'-'3' for MCQ, or numeric string for NUMERICAL). Otherwise default to '0'.
-7. Question Diagrams: If a question statement (including sub-items P, Q, R, S) or its options refer to or require a figure, circuit, graph, or 2D chemical structure:
+6. If an answer key exists in the pages, map correctAnswer ('0'-'3' for MCQ, or numeric string for NUMERICAL). Otherwise default to '0'.
+7. Question Diagrams (Single or Multi-Page): If a question statement (including sub-items P, Q, R, S) has diagrams, circuits, graphs, or 2D chemical structures:
    - Set hasDiagram = true and set sourcePageNumber to the exact 1-based [PAGE N] number where it appears.
-   - Populate diagramParts with [{ pageNumber: <page>, box: [120, 40, 880, 960] }] for each page containing part of the question's diagrams/structures.
-   - Set hasOptionDiagrams = false, optionPageNumbers = [], optionDiagramBoxes = [] (leave option text empty "" if an option has no text).
-8. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
-9. If this slice contains only instructions or an answer key with no questions, return {"questions": []}.
-
-${sliceText}
+   - Populate diagramParts with [{ pageNumber: <page>, box: [ymin, xmin, ymax, xmax] }] (0-1000 scale, using the exact [PAGE N] number) for every page containing part of the question's diagrams/structures (strictly excluding page headers/footers and final MCQ options).
+8. Option 2D Structures / Diagrams: If MCQ options (A, B, C, D) contain drawn 2D chemical structures, ring diagrams, graphs, or figures:
+   - Set hasOptionDiagrams = true.
+   - Set optionPageNumbers to [pageA, pageB, pageC, pageD] matching the exact 1-based [PAGE N] number where each option structure is drawn.
+   - Measure optionDiagramBoxes [ymin, xmin, ymax, xmax] (0-1000 scale) on each option's page so the box completely encloses the ENTIRE 2D chemical structure from top-most substituent to bottom-most substituent and left-most atom to right-most atom, while strictly staying BELOW the top page header line and ABOVE the bottom page footer line.
+   - NEVER write placeholder text like "Structure A" or "Diagram B" in options; leave the option text empty "" if it is purely a diagram.
+9. For Match-the-Following questions with multiple columns (e.g., COLUMN-I, COLUMN-II, COLUMN-III or List-I, List-II), format each column header on its own line as "COLUMN-I (Title)", "COLUMN-II (Title)", etc., followed by each row item on a new line.
+10. If this slice contains only instructions or an answer key with no questions, return {"questions": []}.
 `;
+
+      contentParts.push({ text: prompt });
 
       const parsed = await generateWithFallback(
         ai,
-        [{ text: prompt }],
+        contentParts,
         {
           responseMimeType: "application/json",
           responseSchema: extractionSchema
