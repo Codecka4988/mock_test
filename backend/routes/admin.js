@@ -16,18 +16,21 @@ const upload = multer({
   }
 });
 
-// Step 1: Upload PDF and automatically extract questions via Gemini
+// Step 1: Extract questions via Gemini from browser-extracted text pages (or PDF fallback)
 router.post("/extract-pdf", authenticate, requireAdmin, upload.single("pdf"), async (req, res) => {
-  if (!req.file) {
-    return res.status(400).json({ error: "PDF file is required" });
+  if (!req.file && !req.body.pages) {
+    return res.status(400).json({ error: "Extracted PDF pages or PDF file is required" });
   }
   try {
-    const questions = await extractQuestionsFromPDF(req.file.path);
+    const input = req.body.pages ? JSON.parse(req.body.pages) : req.file.path;
+    const questions = await extractQuestionsFromPDF(input);
     res.json({ questions });
   } catch (err) {
     res.status(500).json({ error: `Extraction failed: ${err.message}` });
   } finally {
-    fs.unlink(req.file.path, () => {});
+    if (req.file?.path) {
+      fs.unlink(req.file.path, () => {});
+    }
   }
 });
 
