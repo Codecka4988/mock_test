@@ -42,6 +42,32 @@ export default function AdminDashboard({ user, onLogout }) {
       const allPages = await extractPagesTextFromPdf(pdfFile);
       const hasScannedImages = allPages.some((p) => Boolean(p.imageBase64));
       const BATCH_SIZE = hasScannedImages ? 2 : 4;
+
+      // Step 1: Pre-extract Answer Key from the last 2 pages and buffer in memory
+      let answerKeyMap = {};
+      if (allPages.length >= 2) {
+        setExtractStatus("Reading Answer Key from final pages...");
+        try {
+          const tailPages = allPages.slice(-2);
+          const keyForm = new FormData();
+          keyForm.append("pages", JSON.stringify(tailPages));
+          const { data: keyData } = await axios.post(
+            `${API_BASE}/api/admin/extract-answer-key`,
+            keyForm,
+            {
+              headers: { ...authHeaders, "Content-Type": "multipart/form-data" },
+              timeout: 60000
+            }
+          );
+          if (keyData?.answerKey && typeof keyData.answerKey === "object") {
+            answerKeyMap = keyData.answerKey;
+          }
+        } catch (keyErr) {
+          console.warn("Answer key pre-pass skipped:", keyErr.message);
+        }
+      }
+
+      // Step 2: Extract questions 2–4 pages at a time and immediately stamp buffered answers
       const collectedQuestions = [];
 
       for (let i = 0; i < allPages.length; i += BATCH_SIZE) {
@@ -60,7 +86,18 @@ export default function AdminDashboard({ user, onLogout }) {
           });
 
           if (Array.isArray(data.questions)) {
-            collectedQuestions.push(...data.questions);
+            const stamped = data.questions.map((q, localIdx) => {
+              const qNum = q.questionNumber || collectedQuestions.length + localIdx + 1;
+              const bufferedAns = answerKeyMap[qNum] ?? answerKeyMap[String(qNum)];
+              return {
+                ...q,
+                questionNumber: qNum,
+                chapter: q.chapter || "General",
+                topic: q.topic || "Miscellaneous",
+                correctAnswer: bufferedAns !== undefined ? String(bufferedAns) : q.correctAnswer
+              };
+            });
+            collectedQuestions.push(...stamped);
           }
         } catch (batchErr) {
           const batchMsg =
@@ -79,10 +116,17 @@ export default function AdminDashboard({ user, onLogout }) {
         return;
       }
 
-      const renumberedQuestions = collectedQuestions.map((q, idx) => ({
-        ...q,
-        questionNumber: idx + 1
-      }));
+      const renumberedQuestions = collectedQuestions.map((q, idx) => {
+        const seqNum = idx + 1;
+        const bufferedAns = answerKeyMap[q.questionNumber] ?? answerKeyMap[seqNum];
+        return {
+          ...q,
+          questionNumber: seqNum,
+          chapter: q.chapter || "General",
+          topic: q.topic || "Miscellaneous",
+          correctAnswer: bufferedAns !== undefined ? String(bufferedAns) : q.correctAnswer
+        };
+      });
 
       setExtractStatus("Cropping diagrams from PDF pages...");
       try {
@@ -328,7 +372,7 @@ export default function AdminDashboard({ user, onLogout }) {
             {questions.map((q, idx) => (
               <div key={idx} className="bg-white rounded border border-gray-300 p-5 space-y-4 shadow-sm">
                 <div className="flex flex-wrap justify-between items-center border-b pb-2 gap-2">
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-sm bg-gray-200 px-2.5 py-1 rounded">
                       Q.{q.questionNumber}
                     </span>
@@ -341,6 +385,20 @@ export default function AdminDashboard({ user, onLogout }) {
                       <option value="Chemistry">Chemistry</option>
                       <option value="Mathematics">Mathematics</option>
                     </select>
+                    <input
+                      type="text"
+                      value={q.chapter || ""}
+                      onChange={(e) => updateQuestionField(idx, "chapter", e.target.value)}
+                      placeholder="Chapter"
+                      className="border border-gray-300 rounded px-2 py-1 text-xs w-40"
+                    />
+                    <input
+                      type="text"
+                      value={q.topic || ""}
+                      onChange={(e) => updateQuestionField(idx, "topic", e.target.value)}
+                      placeholder="Topic"
+                      className="border border-gray-300 rounded px-2 py-1 text-xs w-44"
+                    />
                     <select
                       value={q.type}
                       onChange={(e) => {
