@@ -1,113 +1,184 @@
 import express from "express";
-import multer from "multer";
-import fs from "fs";
 import Test from "../models/Test.js";
 import Attempt from "../models/Attempt.js";
-import { authenticate, requireAdmin } from "../middleware/auth.js";
-import { extractQuestionsFromPDF } from "../services/pdfExtractor.js";
+import { authenticate } from "../middleware/auth.js";
 
 const router = express.Router();
-const upload = multer({
-  dest: "uploads/",
-  limits: {
-    fileSize: 25 * 1024 * 1024,
-    fieldSize: 25 * 1024 * 1024
-  },
-  fileFilter: (req, file, cb) => {
-    if (file.mimetype === "application/pdf") cb(null, true);
-    else cb(new Error("Only PDF files are allowed"));
-  }
-});
 
-// Step 1: Extract questions via Gemini from browser-extracted text/image pages (or PDF fallback)
-router.post("/extract-pdf", authenticate, requireAdmin, upload.single("pdf"), async (req, res) => {
-  if (!req.file && !req.body.pages) {
-    return res.status(400).json({ error: "Extracted PDF pages or PDF file is required" });
-  }
+// Get all published tests + candidate's previous attempts
+router.get("/tests", authenticate, async (req, res) => {
   try {
-    const input = req.body.pages ? JSON.parse(req.body.pages) : req.file.path;
-    const questions = await extractQuestionsFromPDF(input);
-    res.json({ questions });
-  } catch (err) {
-    res.status(500).json({ error: `Extraction failed: ${err.message}` });
-  } finally {
-    if (req.file?.path) {
-      fs.unlink(req.file.path, () => {});
-    }
-  }
-});
-
-// Step 2: Save and publish verified test
-router.post("/tests", authenticate, requireAdmin, async (req, res) => {
-  try {
-    const { title, durationMinutes, questions, isPublished } = req.body;
-    if (!title || !Array.isArray(questions) || questions.length === 0) {
-      return res.status(400).json({ error: "Title and at least one question are required" });
-    }
-    const normalizedQuestions = questions.map((q, index) => ({
-      ...q,
-      questionNumber: index + 1,
-      section: q.type === "MCQ" ? "A" : "B",
-      options: q.type === "MCQ" ? q.options : [],
-      optionImages:
-        q.type === "MCQ"
-          ? Array.isArray(q.optionImages)
-            ? [...q.optionImages, "", "", "", ""].slice(0, 4)
-            : ["", "", "", ""]
-          : []
-    }));
-
-    const test = await Test.create({
-      title,
-      durationSeconds: (Number(durationMinutes) || 180) * 60,
-      isPublished: Boolean(isPublished),
-      createdBy: req.user.id,
-      questions: normalizedQuestions
-    });
-    res.status(201).json({ test });
+    const tests = await Test.find({ isPublished: true }).select("title durationSeconds questions.subject createdAt");
+    const attempts = await Attempt.find({ candidateId: req.user.id }).select("testId isSubmitted scoreSummary startedAt submittedAt");
+    res.json({ tests, attempts });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// List all tests for admin
-router.get("/tests", authenticate, requireAdmin, async (req, res) => {
+// Start or resume an exam attempt (NEVER sends correctAnswer to client)
+router.post("/tests/:testId/start", authenticate, async (req, res) => {
   try {
-    const tests = await Test.find().select("-questions.correctAnswer").sort({ createdAt: -1 });
-    res.json({ tests });
+    const test = await Test.findById(req.params.testId).select("-questions.correctAnswer");
+    if (!test || !test.isPublished) {
+      return res.status(404).json({ error: "Test not found or not published" });
+    }
+
+    let attempt = await Attempt.findOne({ testId: test._id, candidateId: req.user.id, isSubmitted: false });
+
+    if (!attempt) {
+      const initialResponses = test.questions.map((q, idx) => ({
+        questionId: q._id,
+        status: idx === 0 ? "NOT_ANSWERED" : "NOT_VISITED",
+        selectedAnswer: null,
+        timeSpentSeconds: 0
+      }));
+      attempt = await Attempt.create({
+        testId: test._id,
+        candidateId: req.user.id,
+        startedAt: new Date(),
+        responses: initialResponses
+      });
+    }
+
+    const elapsedSeconds = Math.floor((Date.now() - new Date(attempt.startedAt).getTime()) / 1000);
+    const remainingSeconds = Math.max(0, test.durationSeconds - elapsedSeconds);
+
+    res.json({ test, attempt, remainingSeconds });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Toggle publish status
-router.patch("/tests/:id/publish", authenticate, requireAdmin, async (req, res) => {
+// Sync single question response state (Save & Next, Mark for Review, Clear, Visited) + dwell time
+router.patch("/attempts/:attemptId/response", authenticate, async (req, res) => {
   try {
-    const test = await Test.findById(req.params.id);
+    const { questionId, status, selectedAnswer, timeSpentSeconds } = req.body;
+    const attempt = await Attempt.findOne({ _id: req.params.attemptId, candidateId: req.user.id });
+    if (!attempt || attempt.isSubmitted) {
+      return res.status(400).json({ error: "Active attempt not found" });
+    }
+
+    const respItem = attempt.responses.find((r) => String(r.questionId) === String(questionId));
+    if (!respItem) {
+      return res.status(404).json({ error: "Question not in attempt" });
+    }
+
+    respItem.status = status;
+    respItem.selectedAnswer = selectedAnswer ?? null;
+    if (typeof timeSpentSeconds === "number" && timeSpentSeconds >= 0) {
+      respItem.timeSpentSeconds = Math.max(respItem.timeSpentSeconds || 0, Math.round(timeSpentSeconds));
+    }
+    await attempt.save();
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Submit and auto-grade using exact NTA JEE Main evaluation rules
+router.post("/attempts/:attemptId/submit", authenticate, async (req, res) => {
+  try {
+    const attempt = await Attempt.findOne({ _id: req.params.attemptId, candidateId: req.user.id });
+    if (!attempt) return res.status(404).json({ error: "Attempt not found" });
+    if (attempt.isSubmitted) return res.json({ attempt });
+
+    const test = await Test.findById(attempt.testId);
     if (!test) return res.status(404).json({ error: "Test not found" });
-    test.isPublished = !test.isPublished;
-    await test.save();
-    res.json({ test });
+
+    // Merge final question dwell-time map if provided on submit
+    const finalQuestionTimes = req.body?.questionTimes;
+    if (finalQuestionTimes && typeof finalQuestionTimes === "object") {
+      for (const resp of attempt.responses) {
+        const qKey = String(resp.questionId);
+        if (typeof finalQuestionTimes[qKey] === "number" && finalQuestionTimes[qKey] >= 0) {
+          resp.timeSpentSeconds = Math.max(resp.timeSpentSeconds || 0, Math.round(finalQuestionTimes[qKey]));
+        }
+      }
+    }
+
+    const subjectWise = {
+      Physics: { score: 0, correct: 0, incorrect: 0, unattempted: 0 },
+      Chemistry: { score: 0, correct: 0, incorrect: 0, unattempted: 0 },
+      Mathematics: { score: 0, correct: 0, incorrect: 0, unattempted: 0 }
+    };
+
+    let totalScore = 0;
+    let maxScore = 0;
+    let correctCount = 0;
+    let incorrectCount = 0;
+    let unattemptedCount = 0;
+
+    for (const q of test.questions) {
+      maxScore += q.marksPositive;
+      const resp = attempt.responses.find((r) => String(r.questionId) === String(q._id));
+
+      // NTA Rule: Only ANSWERED and ANSWERED_MARKED_REVIEW are evaluated
+      const isEvaluated =
+        resp &&
+        (resp.status === "ANSWERED" || resp.status === "ANSWERED_MARKED_REVIEW") &&
+        resp.selectedAnswer !== null &&
+        String(resp.selectedAnswer).trim() !== "";
+
+      if (!isEvaluated) {
+        unattemptedCount++;
+        subjectWise[q.subject].unattempted++;
+        continue;
+      }
+
+      let isCorrect = false;
+      if (q.type === "MCQ") {
+        isCorrect = String(resp.selectedAnswer).trim() === String(q.correctAnswer).trim();
+      } else {
+        // Numerical comparison (handles float equivalence like 4.5 == 4.50)
+        const candVal = parseFloat(resp.selectedAnswer);
+        const keyVal = parseFloat(q.correctAnswer);
+        isCorrect = !Number.isNaN(candVal) && !Number.isNaN(keyVal)
+          ? Math.abs(candVal - keyVal) < 1e-4
+          : String(resp.selectedAnswer).trim() === String(q.correctAnswer).trim();
+      }
+
+      if (isCorrect) {
+        totalScore += q.marksPositive;
+        correctCount++;
+        subjectWise[q.subject].score += q.marksPositive;
+        subjectWise[q.subject].correct++;
+      } else {
+        totalScore += q.marksNegative; // marksNegative is -1
+        incorrectCount++;
+        subjectWise[q.subject].score += q.marksNegative;
+        subjectWise[q.subject].incorrect++;
+      }
+    }
+
+    attempt.isSubmitted = true;
+    attempt.submittedAt = new Date();
+    attempt.scoreSummary = {
+      totalScore,
+      maxScore,
+      correctCount,
+      incorrectCount,
+      unattemptedCount,
+      subjectWise
+    };
+
+    await attempt.save();
+    res.json({ attempt });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Permanently delete a test, its embedded questions/diagrams, and all linked candidate attempts
-router.delete("/tests/:id", authenticate, requireAdmin, async (req, res) => {
+// Detailed scorecard & answer key review after submission
+router.get("/attempts/:attemptId/result", authenticate, async (req, res) => {
   try {
-    const deletedTest = await Test.findByIdAndDelete(req.params.id);
-    if (!deletedTest) {
-      return res.status(404).json({ error: "Test not found" });
+    const attempt = await Attempt.findOne({ _id: req.params.attemptId, candidateId: req.user.id });
+    if (!attempt || !attempt.isSubmitted) {
+      return res.status(400).json({ error: "Submitted attempt not found" });
     }
-
-    const deletedAttempts = await Attempt.deleteMany({ testId: req.params.id });
-
-    res.json({
-      message: "Test and all associated content permanently deleted",
-      deletedTestId: req.params.id,
-      deletedAttemptsCount: deletedAttempts.deletedCount
-    });
+    const test = await Test.findById(attempt.testId);
+    res.json({ attempt, test });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
