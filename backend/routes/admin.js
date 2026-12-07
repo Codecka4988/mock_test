@@ -3,7 +3,7 @@ import multer from "multer";
 import fs from "fs";
 import Test from "../models/Test.js";
 import Attempt from "../models/Attempt.js";
-import { authenticate, requireAdmin } from "../middleware/auth.js";
+import { authenticate, requireAdmin } from "../middleware/auth.js"; 
 import { extractQuestionsFromPDF, extractAnswerKeyFromPages } from "../services/pdfExtractor.js";
 
 const router = express.Router();
