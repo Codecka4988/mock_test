@@ -155,7 +155,7 @@ export default function AdminDashboard({ user, onLogout }) {
     setQuestions((prev) =>
       prev.map((q, i) => {
         if (i !== qIndex) return q;
-        const updatedOpts = [...q.options];
+        const updatedOpts = [...(q.options || []), "", "", "", ""].slice(0, 4);
         updatedOpts[optIndex] = value;
         return { ...q, options: updatedOpts };
       })
@@ -403,8 +403,28 @@ export default function AdminDashboard({ user, onLogout }) {
                       value={q.type}
                       onChange={(e) => {
                         const newType = e.target.value;
-                        updateQuestionField(idx, "type", newType);
-                        updateQuestionField(idx, "section", newType === "MCQ" ? "A" : "B");
+                        setQuestions((prev) =>
+                          prev.map((item, i) => {
+                            if (i !== idx) return item;
+                            return {
+                              ...item,
+                              type: newType,
+                              section: newType === "MCQ" ? "A" : "B",
+                              options:
+                                newType === "MCQ"
+                                  ? Array.isArray(item.options) && item.options.length === 4
+                                    ? item.options
+                                    : [...(item.options || []), "", "", "", ""].slice(0, 4)
+                                  : [],
+                              optionImages:
+                                newType === "MCQ"
+                                  ? Array.isArray(item.optionImages) && item.optionImages.length === 4
+                                    ? item.optionImages
+                                    : [...(item.optionImages || []), "", "", "", ""].slice(0, 4)
+                                  : []
+                            };
+                          })
+                        );
                       }}
                       className="border border-gray-300 rounded px-2 py-1 text-xs font-semibold"
                     >
@@ -494,7 +514,8 @@ export default function AdminDashboard({ user, onLogout }) {
                 {/* MCQ Options Editor */}
                 {q.type === "MCQ" && (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                    {q.options.map((opt, oIdx) => {
+                    {[0, 1, 2, 3].map((oIdx) => {
+                      const opt = q.options?.[oIdx] ?? "";
                       const optImg = q.optionImages?.[oIdx];
                       return (
                         <div key={oIdx} className="border border-gray-200 rounded p-2.5 bg-gray-50 space-y-2">
