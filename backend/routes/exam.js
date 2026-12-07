@@ -30,7 +30,8 @@ router.post("/tests/:testId/start", authenticate, async (req, res) => {
       const initialResponses = test.questions.map((q, idx) => ({
         questionId: q._id,
         status: idx === 0 ? "NOT_ANSWERED" : "NOT_VISITED",
-        selectedAnswer: null
+        selectedAnswer: null,
+        timeSpentSeconds: 0
       }));
       attempt = await Attempt.create({
         testId: test._id,
@@ -49,10 +50,10 @@ router.post("/tests/:testId/start", authenticate, async (req, res) => {
   }
 });
 
-// Sync single question response state (Save & Next, Mark for Review, Clear, Visited)
+// Sync single question response state (Save & Next, Mark for Review, Clear, Visited) + dwell time
 router.patch("/attempts/:attemptId/response", authenticate, async (req, res) => {
   try {
-    const { questionId, status, selectedAnswer } = req.body;
+    const { questionId, status, selectedAnswer, timeSpentSeconds } = req.body;
     const attempt = await Attempt.findOne({ _id: req.params.attemptId, candidateId: req.user.id });
     if (!attempt || attempt.isSubmitted) {
       return res.status(400).json({ error: "Active attempt not found" });
@@ -65,6 +66,9 @@ router.patch("/attempts/:attemptId/response", authenticate, async (req, res) => 
 
     respItem.status = status;
     respItem.selectedAnswer = selectedAnswer ?? null;
+    if (typeof timeSpentSeconds === "number" && timeSpentSeconds >= 0) {
+      respItem.timeSpentSeconds = Math.max(respItem.timeSpentSeconds || 0, Math.round(timeSpentSeconds));
+    }
     await attempt.save();
 
     res.json({ success: true });
@@ -82,6 +86,17 @@ router.post("/attempts/:attemptId/submit", authenticate, async (req, res) => {
 
     const test = await Test.findById(attempt.testId);
     if (!test) return res.status(404).json({ error: "Test not found" });
+
+    // Merge final question dwell-time map if provided on submit
+    const finalQuestionTimes = req.body?.questionTimes;
+    if (finalQuestionTimes && typeof finalQuestionTimes === "object") {
+      for (const resp of attempt.responses) {
+        const qKey = String(resp.questionId);
+        if (typeof finalQuestionTimes[qKey] === "number" && finalQuestionTimes[qKey] >= 0) {
+          resp.timeSpentSeconds = Math.max(resp.timeSpentSeconds || 0, Math.round(finalQuestionTimes[qKey]));
+        }
+      }
+    }
 
     const subjectWise = {
       Physics: { score: 0, correct: 0, incorrect: 0, unattempted: 0 },
