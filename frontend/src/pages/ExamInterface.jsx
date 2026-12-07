@@ -29,6 +29,22 @@ export default function ExamInterface({ user }) {
   const submittingRef = useRef(false);
   const endTimeRef = useRef(null);
 
+  // Per-question dwell time tracking refs
+  const questionTimesRef = useRef({});
+  const activeQuestionStartRef = useRef(null);
+  const activeQuestionIdRef = useRef(null);
+
+  const flushActiveQuestionTime = () => {
+    const qId = activeQuestionIdRef.current;
+    const startTs = activeQuestionStartRef.current;
+    if (!qId || !startTs) return questionTimesRef.current;
+
+    const elapsed = Math.max(0, Math.round((Date.now() - startTs) / 1000));
+    questionTimesRef.current[qId] = (questionTimesRef.current[qId] || 0) + elapsed;
+    activeQuestionStartRef.current = Date.now();
+    return questionTimesRef.current;
+  };
+
   const enterFullscreen = async () => {
     const elem = document.documentElement;
     if (elem.requestFullscreen) {
@@ -67,14 +83,19 @@ export default function ExamInterface({ user }) {
         }
 
         const map = {};
+        const times = {};
         data.attempt.responses.forEach((r) => {
           map[r.questionId] = { status: r.status, selectedAnswer: r.selectedAnswer };
+          times[r.questionId] = Number(r.timeSpentSeconds) || 0;
         });
         setResponsesMap(map);
+        questionTimesRef.current = times;
 
         const firstQ = data.test.questions[0];
         if (firstQ) {
           setDraftAnswer(map[firstQ._id]?.selectedAnswer || "");
+          activeQuestionIdRef.current = firstQ._id;
+          activeQuestionStartRef.current = Date.now();
         }
 
         // If already in fullscreen (e.g. triggered from previous screen), unlock immediately
@@ -166,6 +187,9 @@ export default function ExamInterface({ user }) {
       await enterFullscreen();
       setExamStartedInFullscreen(true);
       setFullscreenViolation(false);
+      if (activeQuestionIdRef.current) {
+        activeQuestionStartRef.current = Date.now();
+      }
     } catch {
       alert("Fullscreen permission is mandatory to attempt this exam. Please allow fullscreen in your browser.");
     }
@@ -179,27 +203,37 @@ export default function ExamInterface({ user }) {
   };
 
   const syncQuestionState = async (questionId, status, selectedAnswer) => {
+    flushActiveQuestionTime();
+    const timeSpentSeconds = questionTimesRef.current[questionId] || 0;
+
     setResponsesMap((prev) => ({
       ...prev,
       [questionId]: { status, selectedAnswer }
     }));
     await axios.patch(
       `${API_BASE}/api/exam/attempts/${attemptId}/response`,
-      { questionId, status, selectedAnswer },
+      { questionId, status, selectedAnswer, timeSpentSeconds },
       { headers: authHeaders }
     );
   };
 
   const goToQuestion = async (targetIndex) => {
     if (!test || targetIndex < 0 || targetIndex >= test.questions.length) return;
+    flushActiveQuestionTime();
+
     const currentQ = test.questions[currentIndex];
     const currentSaved = responsesMap[currentQ._id];
 
     if (!currentSaved || currentSaved.status === "NOT_VISITED") {
       await syncQuestionState(currentQ._id, "NOT_ANSWERED", null);
+    } else {
+      await syncQuestionState(currentQ._id, currentSaved.status, currentSaved.selectedAnswer);
     }
 
     const nextQ = test.questions[targetIndex];
+    activeQuestionIdRef.current = nextQ._id;
+    activeQuestionStartRef.current = Date.now();
+
     const nextSaved = responsesMap[nextQ._id];
     if (!nextSaved || nextSaved.status === "NOT_VISITED") {
       await syncQuestionState(nextQ._id, "NOT_ANSWERED", nextSaved?.selectedAnswer || null);
@@ -267,8 +301,13 @@ export default function ExamInterface({ user }) {
     submittingRef.current = true;
     setSubmitting(true);
     setFullscreenViolation(false);
+    const finalTimes = { ...flushActiveQuestionTime() };
     try {
-      await axios.post(`${API_BASE}/api/exam/attempts/${attemptId}/submit`, {}, { headers: authHeaders });
+      await axios.post(
+        `${API_BASE}/api/exam/attempts/${attemptId}/submit`,
+        { questionTimes: finalTimes },
+        { headers: authHeaders }
+      );
       await exitFullscreenSafely();
       navigate(`/result/${attemptId}`);
     } catch {
