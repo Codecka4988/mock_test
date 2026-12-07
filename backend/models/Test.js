@@ -3,6 +3,8 @@ import mongoose from "mongoose";
 const QuestionSchema = new mongoose.Schema({
   questionNumber: { type: Number, required: true },
   subject: { type: String, enum: ["Physics", "Chemistry", "Mathematics"], required: true },
+  chapter: { type: String, default: "General", trim: true },
+  topic: { type: String, default: "Miscellaneous", trim: true },
   section: { type: String, enum: ["A", "B"], required: true }, // A = MCQ, B = Numerical
   type: { type: String, enum: ["MCQ", "NUMERICAL"], required: true },
   questionText: { type: String, required: true },
