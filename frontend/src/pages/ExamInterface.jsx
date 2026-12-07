@@ -28,6 +28,7 @@ export default function ExamInterface({ user }) {
 
   const submittingRef = useRef(false);
   const endTimeRef = useRef(null);
+  const responsesMapRef = useRef({});
 
   // Per-question dwell time tracking refs
   const questionTimesRef = useRef({});
@@ -88,6 +89,7 @@ export default function ExamInterface({ user }) {
           map[r.questionId] = { status: r.status, selectedAnswer: r.selectedAnswer };
           times[r.questionId] = Number(r.timeSpentSeconds) || 0;
         });
+        responsesMapRef.current = map;
         setResponsesMap(map);
         questionTimesRef.current = times;
 
@@ -206,10 +208,12 @@ export default function ExamInterface({ user }) {
     flushActiveQuestionTime();
     const timeSpentSeconds = questionTimesRef.current[questionId] || 0;
 
-    setResponsesMap((prev) => ({
-      ...prev,
+    responsesMapRef.current = {
+      ...responsesMapRef.current,
       [questionId]: { status, selectedAnswer }
-    }));
+    };
+    setResponsesMap(responsesMapRef.current);
+
     await axios.patch(
       `${API_BASE}/api/exam/attempts/${attemptId}/response`,
       { questionId, status, selectedAnswer, timeSpentSeconds },
@@ -217,30 +221,32 @@ export default function ExamInterface({ user }) {
     );
   };
 
-  const goToQuestion = async (targetIndex) => {
+  const goToQuestion = async (targetIndex, skipCurrentSync = false) => {
     if (!test || targetIndex < 0 || targetIndex >= test.questions.length) return;
     flushActiveQuestionTime();
 
-    const currentQ = test.questions[currentIndex];
-    const currentSaved = responsesMap[currentQ._id];
+    if (!skipCurrentSync) {
+      const currentQ = test.questions[currentIndex];
+      const currentSaved = responsesMapRef.current[currentQ._id];
 
-    if (!currentSaved || currentSaved.status === "NOT_VISITED") {
-      await syncQuestionState(currentQ._id, "NOT_ANSWERED", null);
-    } else {
-      await syncQuestionState(currentQ._id, currentSaved.status, currentSaved.selectedAnswer);
+      if (!currentSaved || currentSaved.status === "NOT_VISITED") {
+        await syncQuestionState(currentQ._id, "NOT_ANSWERED", null);
+      } else {
+        await syncQuestionState(currentQ._id, currentSaved.status, currentSaved.selectedAnswer);
+      }
     }
 
     const nextQ = test.questions[targetIndex];
     activeQuestionIdRef.current = nextQ._id;
     activeQuestionStartRef.current = Date.now();
 
-    const nextSaved = responsesMap[nextQ._id];
+    const nextSaved = responsesMapRef.current[nextQ._id];
     if (!nextSaved || nextSaved.status === "NOT_VISITED") {
       await syncQuestionState(nextQ._id, "NOT_ANSWERED", nextSaved?.selectedAnswer || null);
     }
 
     setCurrentIndex(targetIndex);
-    setDraftAnswer(responsesMap[nextQ._id]?.selectedAnswer || "");
+    setDraftAnswer(responsesMapRef.current[nextQ._id]?.selectedAnswer || "");
   };
 
   // Button 1: Save & Next
@@ -251,7 +257,7 @@ export default function ExamInterface({ user }) {
     await syncQuestionState(q._id, newStatus, hasAns ? String(draftAnswer) : null);
 
     if (currentIndex + 1 < test.questions.length) {
-      await goToQuestion(currentIndex + 1);
+      await goToQuestion(currentIndex + 1, true);
     }
   };
 
@@ -272,7 +278,7 @@ export default function ExamInterface({ user }) {
     }
     await syncQuestionState(q._id, "ANSWERED_MARKED_REVIEW", String(draftAnswer));
     if (currentIndex + 1 < test.questions.length) {
-      await goToQuestion(currentIndex + 1);
+      await goToQuestion(currentIndex + 1, true);
     }
   };
 
@@ -284,7 +290,7 @@ export default function ExamInterface({ user }) {
     await syncQuestionState(q._id, newStatus, hasAns ? String(draftAnswer) : null);
 
     if (currentIndex + 1 < test.questions.length) {
-      await goToQuestion(currentIndex + 1);
+      await goToQuestion(currentIndex + 1, true);
     }
   };
 
@@ -577,7 +583,7 @@ export default function ExamInterface({ user }) {
               questions={test.questions}
               responsesMap={responsesMap}
               currentIndex={currentIndex}
-              onSelectQuestion={goToQuestion}
+              onSelectQuestion={(idx) => goToQuestion(idx)}
             />
           </div>
           <div className="p-3 bg-[#e5f2fa] border-t border-l border-gray-400">
