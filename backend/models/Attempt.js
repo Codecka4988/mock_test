@@ -7,7 +7,8 @@ const ResponseSchema = new mongoose.Schema({
     enum: ["NOT_VISITED", "NOT_ANSWERED", "ANSWERED", "MARKED_REVIEW", "ANSWERED_MARKED_REVIEW"],
     default: "NOT_VISITED"
   },
-  selectedAnswer: { type: String, default: null }
+  selectedAnswer: { type: String, default: null },
+  timeSpentSeconds: { type: Number, default: 0 }
 });
 
 const AttemptSchema = new mongoose.Schema(
