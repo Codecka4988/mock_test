@@ -65,8 +65,24 @@ export default function AdminDashboard({ user, onLogout }) {
         };
       });
 
+    const extractSinglePageStrict = async (singlePage, startNum) => {
+      const rawSingle = await postSlice([singlePage]);
+      if (rawSingle.length === 0) {
+        throw new Error("0 questions returned (possible RECITATION, blank page, or model cutoff)");
+      }
+      return stampAnswers(rawSingle, startNum);
+    };
+
     try {
+      if (batch.length === 1) {
+        const stamped = await extractSinglePageStrict(batch[0], fallbackStartNum);
+        return { questions: stamped, failed: [] };
+      }
+
       const raw = await postSlice(batch);
+      if (raw.length === 0) {
+        throw new Error("Batch returned 0 questions");
+      }
       return { questions: stampAnswers(raw, fallbackStartNum), failed: [] };
     } catch (batchErr) {
       if (batch.length > 1) {
@@ -75,8 +91,11 @@ export default function AdminDashboard({ user, onLogout }) {
         for (const singlePage of batch) {
           setExtractStatus(`Retrying Page ${singlePage.pageNumber} individually...`);
           try {
-            const rawSingle = await postSlice([singlePage]);
-            recovered.push(...stampAnswers(rawSingle, fallbackStartNum + recovered.length));
+            const stampedSingle = await extractSinglePageStrict(
+              singlePage,
+              fallbackStartNum + recovered.length
+            );
+            recovered.push(...stampedSingle);
           } catch (singleErr) {
             const reason =
               singleErr.response?.data?.error ||
@@ -192,9 +211,9 @@ export default function AdminDashboard({ user, onLogout }) {
     const remainingFailed = [];
 
     for (const item of failedPages) {
-      setExtractStatus(`Retrying Page ${item.page.pageNumber}...`);
+      setExtractStatus(`Retrying Page ${item.page.pageNumber} as image...`);
       let pagePayload = item.page;
-      if (pdfFile && !pagePayload.imageBase64 && String(item.reason || "").includes("RECITATION")) {
+      if (pdfFile && !pagePayload.imageBase64) {
         const imgB64 = await renderPdfPageAsBase64(pdfFile, item.page.pageNumber);
         if (imgB64) {
           pagePayload = { pageNumber: item.page.pageNumber, text: "", imageBase64: imgB64 };
