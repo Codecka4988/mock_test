@@ -78,6 +78,11 @@ export default function ResultScorecard({ user }) {
     let incorrectTimeSec = 0;
     let unattemptedTimeSec = 0;
     let overtimeCount = 0;
+    const sectionTimeSec = {
+      Physics: 0,
+      Chemistry: 0,
+      Mathematics: 0
+    };
 
     // Topic breakdown map
     const topicMap = new Map();
@@ -85,6 +90,9 @@ export default function ResultScorecard({ user }) {
     for (const item of enriched) {
       const { question: q, evaluated, isCorrect, timeSpentSeconds, isOvertime } = item;
       totalTimeSec += timeSpentSeconds;
+      if (Object.prototype.hasOwnProperty.call(sectionTimeSec, q.subject)) {
+        sectionTimeSec[q.subject] += timeSpentSeconds;
+      }
       if (isOvertime) overtimeCount++;
 
       if (!evaluated) {
@@ -150,11 +158,20 @@ export default function ResultScorecard({ user }) {
     const weakTopics = topicRows.filter((t) => t.isWeak);
     const { scoreSummary } = attempt;
 
+    for (const subj of ["Physics", "Chemistry", "Mathematics"]) {
+      const storedSec = scoreSummary?.subjectWise?.[subj]?.timeSpentSeconds;
+      if (sectionTimeSec[subj] === 0 && typeof storedSec === "number" && storedSec > 0) {
+        sectionTimeSec[subj] = storedSec;
+      }
+    }
+
     return {
       enriched,
       topicRows,
       weakTopics,
       overtimeCount,
+      totalTimeSec,
+      sectionTimeSec,
       avgTimeAll: enriched.length ? Math.round(totalTimeSec / enriched.length) : 0,
       avgTimeCorrect: scoreSummary.correctCount
         ? Math.round(correctTimeSec / scoreSummary.correctCount)
@@ -257,6 +274,36 @@ export default function ResultScorecard({ user }) {
             </div>
           </div>
 
+          {/* Section-Wise Time Spent Breakdown */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3 text-xs">
+            {["Physics", "Chemistry", "Mathematics"].map((subj) => {
+              const secSpent = analytics.sectionTimeSec[subj] || 0;
+              const pct =
+                analytics.totalTimeSec > 0
+                  ? Math.round((secSpent / analytics.totalTimeSec) * 100)
+                  : 0;
+              return (
+                <div key={subj} className="bg-indigo-50/50 border border-indigo-200 p-3 rounded">
+                  <div className="flex justify-between items-center">
+                    <span className="font-bold text-gray-800">{subj} Time</span>
+                    <span className="text-[11px] font-semibold text-indigo-800 bg-indigo-100 px-2 py-0.5 rounded">
+                      {pct}%
+                    </span>
+                  </div>
+                  <div className="text-base font-extrabold text-[#1b365d] mt-1 font-mono">
+                    {formatDuration(secSpent)}
+                  </div>
+                  <div className="w-full bg-indigo-100 h-1.5 rounded-full mt-1.5 overflow-hidden">
+                    <div
+                      className="bg-[#337ab7] h-full rounded-full"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
           {/* Subject-wise Breakdown Table */}
           <table className="w-full mt-6 border-collapse border border-gray-300 text-sm text-center">
             <thead className="bg-gray-200">
@@ -265,18 +312,23 @@ export default function ResultScorecard({ user }) {
                 <th className="border border-gray-300 p-2">Correct</th>
                 <th className="border border-gray-300 p-2">Incorrect</th>
                 <th className="border border-gray-300 p-2">Unattempted</th>
+                <th className="border border-gray-300 p-2">Time Spent</th>
                 <th className="border border-gray-300 p-2">Net Score</th>
               </tr>
             </thead>
             <tbody>
               {["Physics", "Chemistry", "Mathematics"].map((subj) => {
                 const s = scoreSummary.subjectWise?.[subj] || { score: 0, correct: 0, incorrect: 0, unattempted: 0 };
+                const secSpent = analytics.sectionTimeSec[subj] || 0;
                 return (
                   <tr key={subj}>
                     <td className="border border-gray-300 p-2 text-left font-bold">{subj}</td>
                     <td className="border border-gray-300 p-2 text-green-700 font-semibold">{s.correct}</td>
                     <td className="border border-gray-300 p-2 text-red-700 font-semibold">{s.incorrect}</td>
                     <td className="border border-gray-300 p-2">{s.unattempted}</td>
+                    <td className="border border-gray-300 p-2 font-mono text-xs font-semibold text-slate-700">
+                      {formatDuration(secSpent)}
+                    </td>
                     <td className="border border-gray-300 p-2 font-bold">{s.score}</td>
                   </tr>
                 );
