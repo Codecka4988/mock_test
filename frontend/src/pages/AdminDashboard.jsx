@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
 import LatexRenderer from "../components/LatexRenderer.jsx";
 import { API_BASE } from "../config.js";
-import { populateDiagramsFromPdf, extractPagesTextFromPdf } from "../utils/pdfCropper.js";
+import { populateDiagramsFromPdf, extractPagesTextFromPdf, renderPdfPageAsBase64 } from "../utils/pdfCropper.js";
 
 export default function AdminDashboard({ user, onLogout }) {
   const [title, setTitle] = useState("JEE Main 2026 Mock Test - Shift 1");
@@ -193,8 +193,15 @@ export default function AdminDashboard({ user, onLogout }) {
 
     for (const item of failedPages) {
       setExtractStatus(`Retrying Page ${item.page.pageNumber}...`);
+      let pagePayload = item.page;
+      if (pdfFile && !pagePayload.imageBase64 && String(item.reason || "").includes("RECITATION")) {
+        const imgB64 = await renderPdfPageAsBase64(pdfFile, item.page.pageNumber);
+        if (imgB64) {
+          pagePayload = { pageNumber: item.page.pageNumber, text: "", imageBase64: imgB64 };
+        }
+      }
       const { questions: batchQs, failed } = await extractBatchWithFallback(
-        [item.page],
+        [pagePayload],
         findFirstMissingQuestionNumber([...questions, ...recoveredAll])
       );
       recoveredAll.push(...batchQs);
