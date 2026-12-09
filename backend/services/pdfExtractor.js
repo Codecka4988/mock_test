@@ -140,14 +140,21 @@ async function generateWithFallback(ai, contents, config) {
     "gemini-4-hydrogen"
   ];
   let lastError;
+  let recitationRetried = false;
 
   for (const model of models) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
+        const temp = recitationRetried ? 0.8 : attempt === 1 ? 0.4 : 0.65;
         const response = await ai.models.generateContent({
           model,
           contents,
-          config: { ...config, temperature: attempt === 1 ? 0.4 : 0.65 }
+          config: {
+            systemInstruction:
+              "You are a STEM assessment digitizer. Normalize physics, chemistry, and mathematics practice problems into clean KaTeX-formatted JSON for an interactive student practice portal, preserving all numerical values, equations, and diagram coordinates.",
+            ...config,
+            temperature: temp
+          }
         });
         const rawText =
           response?.text ||
@@ -187,8 +194,12 @@ async function generateWithFallback(ai, contents, config) {
 
         console.warn(`Model ${model} error (attempt ${attempt}):`, msg.slice(0, 220));
 
-        // Fail fast on RECITATION so we never burn extra tokens in retry/model loops
         if (isRecitation) {
+          // Allow one higher-temperature pass before failing fast to image-only fallback
+          if (!recitationRetried && attempt === 1) {
+            recitationRetried = true;
+            continue;
+          }
           throw err;
         }
 
@@ -220,7 +231,7 @@ export async function extractAnswerKeyFromPages(pages) {
       contentParts.push({ text: `[PAGE ${p.pageNumber}]` });
       contentParts.push({
         inlineData: {
-          data: p.imageBase64,
+          data: String(p.imageBase64).replace(/^data:image\/\w+;base64,/, ""),
           mimeType: "image/jpeg"
         }
       });
@@ -280,7 +291,7 @@ export async function extractQuestionsFromPDF(input) {
           contentParts.push({ text: `[PAGE ${p.pageNumber}]` });
           contentParts.push({
             inlineData: {
-              data: p.imageBase64,
+              data: String(p.imageBase64).replace(/^data:image\/\w+;base64,/, ""),
               mimeType: "image/jpeg"
             }
           });
@@ -324,9 +335,10 @@ Rules:
 
       for (const q of parsed?.questions || []) {
         const pageNum = q.sourcePageNumber || slice[0]?.pageNumber || 1;
+        const rawOpts = Array.isArray(q.options) ? q.options : [];
         const cleanedOptions =
           q.type === "MCQ"
-            ? (q.options.length === 4 ? q.options : [...q.options, "", "", "", ""].slice(0, 4)).map(cleanLatex)
+            ? (rawOpts.length === 4 ? rawOpts : [...rawOpts, "", "", "", ""].slice(0, 4)).map(cleanLatex)
             : [];
 
         allQuestions.push({
@@ -437,9 +449,10 @@ Rules:
         ? q.optionPageNumbers.map((p) => (Number.isInteger(p) ? p + pageOffset : globalSourcePage))
         : [];
 
+      const rawOpts = Array.isArray(q.options) ? q.options : [];
       const cleanedOptions =
         q.type === "MCQ"
-          ? (q.options.length === 4 ? q.options : [...q.options, "", "", "", ""].slice(0, 4)).map(cleanLatex)
+          ? (rawOpts.length === 4 ? rawOpts : [...rawOpts, "", "", "", ""].slice(0, 4)).map(cleanLatex)
           : [];
 
       allQuestions.push({
