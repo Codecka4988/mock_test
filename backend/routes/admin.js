@@ -40,7 +40,21 @@ router.post("/extract-pdf", authenticate, requireAdmin, upload.single("pdf"), as
   }
   try {
     const input = req.body.pages ? JSON.parse(req.body.pages) : req.file.path;
-    const questions = await extractQuestionsFromPDF(input);
+    let questions;
+    try {
+      questions = await extractQuestionsFromPDF(input);
+    } catch (firstErr) {
+      const isRecitation = String(firstErr.message || "").includes("RECITATION");
+      if (isRecitation && Array.isArray(input) && input.some((p) => Boolean(p.imageBase64))) {
+        const imageOnlyPages = input.map((p) => ({
+          ...p,
+          text: ""
+        }));
+        questions = await extractQuestionsFromPDF(imageOnlyPages);
+      } else {
+        throw firstErr;
+      }
+    }
     res.json({ questions });
   } catch (err) {
     res.status(500).json({ error: `Extraction failed: ${err.message}` });
@@ -61,6 +75,9 @@ router.post("/tests", authenticate, requireAdmin, async (req, res) => {
     const normalizedQuestions = questions.map((q, index) => ({
       ...q,
       questionNumber: index + 1,
+      questionText:
+        String(q.questionText || "").trim() ||
+        (q.imageUrl ? "Refer to the diagram below." : ""),
       chapter: String(q.chapter || "General").trim() || "General",
       topic: String(q.topic || "Miscellaneous").trim() || "Miscellaneous",
       section: q.type === "MCQ" ? "A" : "B",
