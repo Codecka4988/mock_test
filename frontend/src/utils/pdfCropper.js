@@ -229,6 +229,40 @@ export async function populateDiagramsFromPdf(pdfFile, extractedQuestions) {
   });
 }
 
+function stripBoilerplateAndWatermarks(rawText) {
+  return rawText
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => {
+      if (!line) return false;
+      // Strip coaching headers, footers, watermarks, and repetitive exam instructions
+      if (/^(narayana|allen|resonance|fiitjee|sri chaitanya|aakash|motion|competishun|vedantu|pw|physics wallah)/i.test(line)) return false;
+      if (/^page\.?\s*no\.?\s*\d+$/i.test(line)) return false;
+      if (/^(jr_iit|sr_iit|co\s*sc|jee-main_gtm|max\.?\s*marks\s*:)/i.test(line)) return false;
+      if (/^(this section contains|out of which only one option|marking scheme\s*:)/i.test(line)) return false;
+      if (/^@?[a-z0-9_]+xd$/i.test(line)) return false;
+      return true;
+    })
+    .join("\n")
+    .trim();
+}
+
+export async function renderPdfPageAsBase64(pdfFile, pageNumber, scale = 1.6) {
+  const arrayBuffer = await pdfFile.arrayBuffer();
+  const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+  if (pageNumber < 1 || pageNumber > pdfDoc.numPages) return "";
+  const page = await pdfDoc.getPage(pageNumber);
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement("canvas");
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  return canvas.toDataURL("image/jpeg", 0.85).split(",")[1];
+}
+
 export async function extractPagesTextFromPdf(pdfFile) {
   const arrayBuffer = await pdfFile.arrayBuffer();
   const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
@@ -237,12 +271,16 @@ export async function extractPagesTextFromPdf(pdfFile) {
   for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
     const page = await pdfDoc.getPage(pageNum);
     const textContent = await page.getTextContent();
+    const pageHeight = page.getViewport({ scale: 1.0 }).height;
     let lastY = null;
     const lines = [];
     let currentLine = [];
 
     for (const item of textContent.items) {
       const y = Math.round(item.transform[5]);
+      // Skip top running header & bottom footer bands on vector PDFs
+      if (y > pageHeight * 0.935 || y < pageHeight * 0.06) continue;
+
       if (lastY !== null && Math.abs(y - lastY) > 6) {
         lines.push(currentLine.join(" "));
         currentLine = [];
@@ -252,7 +290,7 @@ export async function extractPagesTextFromPdf(pdfFile) {
     }
     if (currentLine.length > 0) lines.push(currentLine.join(" "));
 
-    const extractedText = lines.join("\n").trim();
+    const extractedText = stripBoilerplateAndWatermarks(lines.join("\n"));
 
     if (extractedText.length >= 40) {
       pages.push({ pageNumber: pageNum, text: extractedText });
