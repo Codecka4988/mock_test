@@ -200,7 +200,7 @@ async function generateWithFallback(ai, contents, config) {
             recitationRetried = true;
             continue;
           }
-          throw err;
+          throw new Error("RECITATION filter triggered on PDF text layer");
         }
 
         if (isNotFound || isQuotaZero) {
@@ -371,6 +371,10 @@ Rules:
       if (i + CHUNK_SIZE < input.length) {
         await new Promise((r) => setTimeout(r, 1200));
       }
+    }
+
+    if (input.length === 1 && allQuestions.length === 0) {
+      throw new Error(`Page ${input[0].pageNumber} returned 0 questions`);
     }
 
     return allQuestions;
