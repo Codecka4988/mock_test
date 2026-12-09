@@ -99,9 +99,9 @@ router.post("/attempts/:attemptId/submit", authenticate, async (req, res) => {
     }
 
     const subjectWise = {
-      Physics: { score: 0, correct: 0, incorrect: 0, unattempted: 0 },
-      Chemistry: { score: 0, correct: 0, incorrect: 0, unattempted: 0 },
-      Mathematics: { score: 0, correct: 0, incorrect: 0, unattempted: 0 }
+      Physics: { score: 0, correct: 0, incorrect: 0, unattempted: 0, timeSpentSeconds: 0 },
+      Chemistry: { score: 0, correct: 0, incorrect: 0, unattempted: 0, timeSpentSeconds: 0 },
+      Mathematics: { score: 0, correct: 0, incorrect: 0, unattempted: 0, timeSpentSeconds: 0 }
     };
 
     let totalScore = 0;
@@ -113,6 +113,10 @@ router.post("/attempts/:attemptId/submit", authenticate, async (req, res) => {
     for (const q of test.questions) {
       maxScore += q.marksPositive;
       const resp = attempt.responses.find((r) => String(r.questionId) === String(q._id));
+
+      if (resp && subjectWise[q.subject]) {
+        subjectWise[q.subject].timeSpentSeconds += Number(resp.timeSpentSeconds) || 0;
+      }
 
       // NTA Rule: Only ANSWERED and ANSWERED_MARKED_REVIEW are evaluated
       const isEvaluated =
@@ -178,7 +182,32 @@ router.get("/attempts/:attemptId/result", authenticate, async (req, res) => {
       return res.status(400).json({ error: "Submitted attempt not found" });
     }
     const test = await Test.findById(attempt.testId);
-    res.json({ attempt, test });
+
+    // Backfill section-wise time dynamically for older attempts if not already stored
+    const attemptObj = attempt.toObject();
+    const sw = attemptObj.scoreSummary?.subjectWise;
+    if (test && sw) {
+      const needsBackfill = ["Physics", "Chemistry", "Mathematics"].some(
+        (subj) => typeof sw[subj]?.timeSpentSeconds !== "number"
+      );
+      if (needsBackfill) {
+        const totals = { Physics: 0, Chemistry: 0, Mathematics: 0 };
+        const subjByQId = new Map(test.questions.map((q) => [String(q._id), q.subject]));
+        for (const resp of attemptObj.responses || []) {
+          const subj = subjByQId.get(String(resp.questionId));
+          if (subj && totals[subj] !== undefined) {
+            totals[subj] += Number(resp.timeSpentSeconds) || 0;
+          }
+        }
+        for (const subj of ["Physics", "Chemistry", "Mathematics"]) {
+          if (sw[subj]) {
+            sw[subj].timeSpentSeconds = totals[subj];
+          }
+        }
+      }
+    }
+
+    res.json({ attempt: attemptObj, test });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
