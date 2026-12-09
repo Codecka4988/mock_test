@@ -176,6 +176,15 @@ export default function AdminDashboard({ user, onLogout }) {
     }
   };
 
+  const findFirstMissingQuestionNumber = (list) => {
+    const existing = new Set(list.map((q) => Number(q.questionNumber)));
+    let candidate = 1;
+    while (existing.has(candidate)) {
+      candidate += 1;
+    }
+    return candidate;
+  };
+
   const handleRetryFailedPages = async () => {
     if (failedPages.length === 0) return;
     setRetryingFailed(true);
@@ -186,7 +195,7 @@ export default function AdminDashboard({ user, onLogout }) {
       setExtractStatus(`Retrying Page ${item.page.pageNumber}...`);
       const { questions: batchQs, failed } = await extractBatchWithFallback(
         [item.page],
-        questions.length + recoveredAll.length + 1
+        findFirstMissingQuestionNumber([...questions, ...recoveredAll])
       );
       recoveredAll.push(...batchQs);
       remainingFailed.push(...failed);
@@ -211,38 +220,91 @@ export default function AdminDashboard({ user, onLogout }) {
     setRetryingFailed(false);
   };
 
+  const handleExtractFromScreenshot = async (file, pageNumber = 1) => {
+    if (!file) return;
+    setRetryingFailed(true);
+    setExtractStatus(`Extracting questions from screenshot (Page ${pageNumber})...`);
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const base64Only = String(dataUrl).replace(/^data:image\/\w+;base64,/, "");
+      const { questions: extracted } = await extractBatchWithFallback(
+        [{ pageNumber, text: "", imageBase64: base64Only }],
+        findFirstMissingQuestionNumber(questions)
+      );
+
+      if (extracted.length > 0) {
+        setQuestions((prev) =>
+          [...prev, ...extracted].sort((a, b) => a.questionNumber - b.questionNumber)
+        );
+        setFailedPages((prev) => prev.filter((f) => f.page.pageNumber !== pageNumber));
+      } else {
+        alert("No questions detected in the uploaded screenshot.");
+      }
+    } catch (err) {
+      alert(err.message || "Screenshot extraction failed");
+    } finally {
+      setExtractStatus("");
+      setRetryingFailed(false);
+    }
+  };
+
   const handleAddManualQuestion = () => {
-    const nextNum =
-      questions.length > 0
-        ? Math.max(...questions.map((q) => Number(q.questionNumber) || 0)) + 1
-        : 1;
+    const nextNum = findFirstMissingQuestionNumber(questions);
     const bufferedAns =
       answerKeyMapRef.current[nextNum] ?? answerKeyMapRef.current[String(nextNum)];
 
-    setQuestions((prev) => [
-      ...prev,
-      {
-        questionNumber: nextNum,
-        subject: "Physics",
-        chapter: "General",
-        topic: "Miscellaneous",
-        section: "A",
-        type: "MCQ",
-        questionText: "",
-        options: ["", "", "", ""],
-        optionImages: ["", "", "", ""],
-        correctAnswer: bufferedAns !== undefined ? String(bufferedAns) : "0",
-        marksPositive: 4,
-        marksNegative: -1,
-        hasDiagram: false,
-        sourcePageNumber: 1,
-        diagramParts: [],
-        hasOptionDiagrams: false,
-        optionPageNumbers: [],
-        optionDiagramBoxes: [],
-        imageUrl: null
-      }
-    ]);
+    const newQuestion = {
+      questionNumber: nextNum,
+      subject: "Physics",
+      chapter: "General",
+      topic: "Miscellaneous",
+      section: "A",
+      type: "MCQ",
+      questionText: "",
+      options: ["", "", "", ""],
+      optionImages: ["", "", "", ""],
+      correctAnswer: bufferedAns !== undefined ? String(bufferedAns) : "0",
+      marksPositive: 4,
+      marksNegative: -1,
+      hasDiagram: false,
+      sourcePageNumber: failedPages[0]?.page?.pageNumber || 1,
+      diagramParts: [],
+      hasOptionDiagrams: false,
+      optionPageNumbers: [],
+      optionDiagramBoxes: [],
+      imageUrl: null
+    };
+
+    setQuestions((prev) =>
+      [...prev, newQuestion].sort((a, b) => a.questionNumber - b.questionNumber)
+    );
+  };
+
+  const handleDeleteQuestion = (index) => {
+    setQuestions((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleQuestionNumberChange = (index, rawVal) => {
+    const newNum = Math.max(1, parseInt(rawVal, 10) || 1);
+    const bufferedAns =
+      answerKeyMapRef.current[newNum] ?? answerKeyMapRef.current[String(newNum)];
+
+    setQuestions((prev) =>
+      prev.map((q, i) =>
+        i === index
+          ? {
+              ...q,
+              questionNumber: newNum,
+              correctAnswer: bufferedAns !== undefined ? String(bufferedAns) : q.correctAnswer
+            }
+          : q
+      )
+    );
   };
 
   const updateQuestionField = (index, field, value) => {
@@ -453,7 +515,7 @@ export default function AdminDashboard({ user, onLogout }) {
           </button>
         </form>
 
-        {/* Failed Pages Warning Banner with Retry & Manual Add */}
+        {/* Failed Pages Warning Banner with Retry, Screenshot & Manual Add */}
         {failedPages.length > 0 && (
           <div className="bg-amber-50 border border-amber-400 rounded p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
             <div>
@@ -465,7 +527,7 @@ export default function AdminDashboard({ user, onLogout }) {
                 {failedPages.map((f) => `P.${f.page.pageNumber}: ${f.reason}`).join(" | ")}
               </div>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 disabled={retryingFailed}
@@ -474,6 +536,20 @@ export default function AdminDashboard({ user, onLogout }) {
               >
                 {retryingFailed ? (extractStatus || "Retrying Failed Pages...") : "Retry Failed Pages"}
               </button>
+              <label className="cursor-pointer bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs px-3 py-2 rounded">
+                Extract from Screenshot
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    const targetPage = failedPages[0]?.page?.pageNumber || 1;
+                    handleExtractFromScreenshot(file, targetPage);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
               <button
                 type="button"
                 onClick={handleAddManualQuestion}
@@ -515,9 +591,16 @@ export default function AdminDashboard({ user, onLogout }) {
               <div key={idx} className="bg-white rounded border border-gray-300 p-5 space-y-4 shadow-sm">
                 <div className="flex flex-wrap justify-between items-center border-b pb-2 gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-sm bg-gray-200 px-2.5 py-1 rounded">
-                      Q.{q.questionNumber}
-                    </span>
+                    <div className="flex items-center bg-gray-200 px-2 py-0.5 rounded text-sm font-bold">
+                      <span>Q.</span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={q.questionNumber}
+                        onChange={(e) => handleQuestionNumberChange(idx, e.target.value)}
+                        className="w-12 bg-transparent font-bold text-sm focus:outline-none focus:bg-white rounded px-1"
+                      />
+                    </div>
                     <select
                       value={q.subject}
                       onChange={(e) => updateQuestionField(idx, "subject", e.target.value)}
@@ -596,6 +679,13 @@ export default function AdminDashboard({ user, onLogout }) {
                         className="border border-gray-300 rounded px-2 py-1 w-24 font-bold text-green-700"
                       />
                     )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteQuestion(idx)}
+                      className="bg-red-50 hover:bg-red-100 text-red-600 border border-red-300 font-bold text-xs px-2.5 py-1 rounded"
+                    >
+                      Delete
+                    </button>
                   </div>
                 </div>
 
