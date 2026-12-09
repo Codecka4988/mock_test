@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
 import LatexRenderer from "../components/LatexRenderer.jsx";
 import { API_BASE } from "../config.js";
@@ -14,6 +14,10 @@ export default function AdminDashboard({ user, onLogout }) {
   const [extractStatus, setExtractStatus] = useState("");
   const [publishing, setPublishing] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
+  const [failedPages, setFailedPages] = useState([]);
+  const [retryingFailed, setRetryingFailed] = useState(false);
+
+  const answerKeyMapRef = useRef({});
 
   const token = localStorage.getItem("nta_token");
   const authHeaders = { Authorization: `Bearer ${token}` };
@@ -33,10 +37,72 @@ export default function AdminDashboard({ user, onLogout }) {
     fetchPublishedTests();
   }, []);
 
+  const extractBatchWithFallback = async (batch, fallbackStartNum) => {
+    const postSlice = async (pagesSlice) => {
+      const formData = new FormData();
+      formData.append("pages", JSON.stringify(pagesSlice));
+      const { data } = await axios.post(`${API_BASE}/api/admin/extract-pdf`, formData, {
+        headers: { ...authHeaders, "Content-Type": "multipart/form-data" },
+        timeout: 120000
+      });
+      return Array.isArray(data.questions) ? data.questions : [];
+    };
+
+    const stampAnswers = (rawList, startNum) =>
+      rawList.map((q, idx) => {
+        const qNum =
+          Number.isInteger(q.questionNumber) && q.questionNumber > 0
+            ? q.questionNumber
+            : startNum + idx;
+        const bufferedAns =
+          answerKeyMapRef.current[qNum] ?? answerKeyMapRef.current[String(qNum)];
+        return {
+          ...q,
+          questionNumber: qNum,
+          chapter: q.chapter || "General",
+          topic: q.topic || "Miscellaneous",
+          correctAnswer: bufferedAns !== undefined ? String(bufferedAns) : q.correctAnswer
+        };
+      });
+
+    try {
+      const raw = await postSlice(batch);
+      return { questions: stampAnswers(raw, fallbackStartNum), failed: [] };
+    } catch (batchErr) {
+      if (batch.length > 1) {
+        const recovered = [];
+        const stillFailed = [];
+        for (const singlePage of batch) {
+          setExtractStatus(`Retrying Page ${singlePage.pageNumber} individually...`);
+          try {
+            const rawSingle = await postSlice([singlePage]);
+            recovered.push(...stampAnswers(rawSingle, fallbackStartNum + recovered.length));
+          } catch (singleErr) {
+            const reason =
+              singleErr.response?.data?.error ||
+              singleErr.response?.data?.message ||
+              singleErr.message;
+            console.warn(`Page ${singlePage.pageNumber} failed:`, reason);
+            stillFailed.push({ page: singlePage, reason });
+          }
+        }
+        return { questions: recovered, failed: stillFailed };
+      }
+
+      const reason =
+        batchErr.response?.data?.error ||
+        batchErr.response?.data?.message ||
+        batchErr.message;
+      console.warn(`Page ${batch[0].pageNumber} failed:`, reason);
+      return { questions: [], failed: [{ page: batch[0], reason }] };
+    }
+  };
+
   const handleExtractPDF = async (e) => {
     e.preventDefault();
     if (!pdfFile) return alert("Please select a JEE Main PDF file first.");
     setLoading(true);
+    setFailedPages([]);
     setExtractStatus("Reading PDF pages locally...");
     try {
       const allPages = await extractPagesTextFromPdf(pdfFile);
@@ -66,9 +132,11 @@ export default function AdminDashboard({ user, onLogout }) {
           console.warn("Answer key pre-pass skipped:", keyErr.message);
         }
       }
+      answerKeyMapRef.current = answerKeyMap;
 
-      // Step 2: Extract questions 2–4 pages at a time and immediately stamp buffered answers
+      // Step 2: Extract questions 2–4 pages at a time (with 1-page fallback) and stamp buffered answers
       const collectedQuestions = [];
+      const allFailed = [];
 
       for (let i = 0; i < allPages.length; i += BATCH_SIZE) {
         const batch = allPages.slice(i, i + BATCH_SIZE);
@@ -76,66 +144,29 @@ export default function AdminDashboard({ user, onLogout }) {
         const endPage = batch[batch.length - 1].pageNumber;
         setExtractStatus(`Extracting Pages ${startPage}–${endPage} of ${allPages.length} via Gemini...`);
 
-        try {
-          const formData = new FormData();
-          formData.append("pages", JSON.stringify(batch));
-
-          const { data } = await axios.post(`${API_BASE}/api/admin/extract-pdf`, formData, {
-            headers: { ...authHeaders, "Content-Type": "multipart/form-data" },
-            timeout: 120000
-          });
-
-          if (Array.isArray(data.questions)) {
-            const stamped = data.questions.map((q, localIdx) => {
-              const qNum = q.questionNumber || collectedQuestions.length + localIdx + 1;
-              const bufferedAns = answerKeyMap[qNum] ?? answerKeyMap[String(qNum)];
-              return {
-                ...q,
-                questionNumber: qNum,
-                chapter: q.chapter || "General",
-                topic: q.topic || "Miscellaneous",
-                correctAnswer: bufferedAns !== undefined ? String(bufferedAns) : q.correctAnswer
-              };
-            });
-            collectedQuestions.push(...stamped);
-          }
-        } catch (batchErr) {
-          const batchMsg =
-            batchErr.response?.data?.error ||
-            batchErr.response?.data?.message ||
-            batchErr.message;
-          console.warn(`Pages ${startPage}–${endPage} skipped:`, batchMsg);
-          if (collectedQuestions.length === 0 && i + BATCH_SIZE >= allPages.length) {
-            throw batchErr;
-          }
-        }
+        const { questions: batchQs, failed } = await extractBatchWithFallback(
+          batch,
+          collectedQuestions.length + 1
+        );
+        collectedQuestions.push(...batchQs);
+        allFailed.push(...failed);
       }
+
+      setFailedPages(allFailed);
 
       if (collectedQuestions.length === 0) {
         alert("No questions could be extracted from this PDF. Check that it contains readable questions.");
         return;
       }
 
-      const renumberedQuestions = collectedQuestions.map((q, idx) => {
-        const seqNum = idx + 1;
-        const bufferedAns = answerKeyMap[q.questionNumber] ?? answerKeyMap[seqNum];
-        return {
-          ...q,
-          questionNumber: seqNum,
-          chapter: q.chapter || "General",
-          topic: q.topic || "Miscellaneous",
-          correctAnswer: bufferedAns !== undefined ? String(bufferedAns) : q.correctAnswer
-        };
-      });
-
       setExtractStatus("Cropping diagrams from PDF pages...");
       try {
-        const enrichedQuestions = await populateDiagramsFromPdf(pdfFile, renumberedQuestions);
+        const enrichedQuestions = await populateDiagramsFromPdf(pdfFile, collectedQuestions);
         setQuestions(enrichedQuestions);
       } catch (cropErr) {
         console.error("Browser diagram crop error:", cropErr);
         alert(`Questions extracted, but diagram cropping hit an error: ${cropErr.message}`);
-        setQuestions(renumberedQuestions);
+        setQuestions(collectedQuestions);
       }
     } catch (err) {
       alert(err.response?.data?.error || err.response?.data?.message || err.message || "PDF extraction failed");
@@ -143,6 +174,75 @@ export default function AdminDashboard({ user, onLogout }) {
       setLoading(false);
       setExtractStatus("");
     }
+  };
+
+  const handleRetryFailedPages = async () => {
+    if (failedPages.length === 0) return;
+    setRetryingFailed(true);
+    const recoveredAll = [];
+    const remainingFailed = [];
+
+    for (const item of failedPages) {
+      setExtractStatus(`Retrying Page ${item.page.pageNumber}...`);
+      const { questions: batchQs, failed } = await extractBatchWithFallback(
+        [item.page],
+        questions.length + recoveredAll.length + 1
+      );
+      recoveredAll.push(...batchQs);
+      remainingFailed.push(...failed);
+    }
+
+    if (recoveredAll.length > 0) {
+      let enriched = recoveredAll;
+      if (pdfFile) {
+        try {
+          enriched = await populateDiagramsFromPdf(pdfFile, recoveredAll);
+        } catch {
+          // Keep uncropped questions if diagram crop fails
+        }
+      }
+      setQuestions((prev) =>
+        [...prev, ...enriched].sort((a, b) => a.questionNumber - b.questionNumber)
+      );
+    }
+
+    setFailedPages(remainingFailed);
+    setExtractStatus("");
+    setRetryingFailed(false);
+  };
+
+  const handleAddManualQuestion = () => {
+    const nextNum =
+      questions.length > 0
+        ? Math.max(...questions.map((q) => Number(q.questionNumber) || 0)) + 1
+        : 1;
+    const bufferedAns =
+      answerKeyMapRef.current[nextNum] ?? answerKeyMapRef.current[String(nextNum)];
+
+    setQuestions((prev) => [
+      ...prev,
+      {
+        questionNumber: nextNum,
+        subject: "Physics",
+        chapter: "General",
+        topic: "Miscellaneous",
+        section: "A",
+        type: "MCQ",
+        questionText: "",
+        options: ["", "", "", ""],
+        optionImages: ["", "", "", ""],
+        correctAnswer: bufferedAns !== undefined ? String(bufferedAns) : "0",
+        marksPositive: 4,
+        marksNegative: -1,
+        hasDiagram: false,
+        sourcePageNumber: 1,
+        diagramParts: [],
+        hasOptionDiagrams: false,
+        optionPageNumbers: [],
+        optionDiagramBoxes: [],
+        imageUrl: null
+      }
+    ]);
   };
 
   const updateQuestionField = (index, field, value) => {
@@ -202,6 +302,7 @@ export default function AdminDashboard({ user, onLogout }) {
       );
       alert("Test published successfully! Candidates can now attempt it.");
       setQuestions([]);
+      setFailedPages([]);
       setPdfFile(null);
       await fetchPublishedTests();
     } catch (err) {
@@ -352,21 +453,62 @@ export default function AdminDashboard({ user, onLogout }) {
           </button>
         </form>
 
+        {/* Failed Pages Warning Banner with Retry & Manual Add */}
+        {failedPages.length > 0 && (
+          <div className="bg-amber-50 border border-amber-400 rounded p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
+            <div>
+              <div className="font-bold text-amber-900">
+                ⚠ {failedPages.length} page(s) failed Gemini extraction: Page{" "}
+                {failedPages.map((f) => f.page.pageNumber).join(", ")}
+              </div>
+              <div className="text-xs text-amber-800 mt-0.5">
+                {failedPages.map((f) => `P.${f.page.pageNumber}: ${f.reason}`).join(" | ")}
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={retryingFailed}
+                onClick={handleRetryFailedPages}
+                className="bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold text-xs px-4 py-2 rounded"
+              >
+                {retryingFailed ? (extractStatus || "Retrying Failed Pages...") : "Retry Failed Pages"}
+              </button>
+              <button
+                type="button"
+                onClick={handleAddManualQuestion}
+                className="bg-white border border-amber-500 text-amber-900 font-bold text-xs px-3 py-2 rounded hover:bg-amber-100"
+              >
+                + Add Question Manually
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Extracted Questions Review & Live LaTeX Preview */}
         {questions.length > 0 && (
           <div className="space-y-4">
-            <div className="flex justify-between items-center bg-white p-4 rounded border border-gray-300">
+            <div className="flex flex-wrap justify-between items-center bg-white p-4 rounded border border-gray-300 gap-2">
               <h2 className="font-bold text-base text-gray-800">
                 Extracted Questions Preview ({questions.length} Total)
               </h2>
-              <button
-                type="button"
-                disabled={publishing}
-                onClick={handlePublishTest}
-                className="bg-green-600 hover:bg-green-700 text-white font-bold text-sm px-6 py-2.5 rounded shadow"
-              >
-                {publishing ? "Publishing..." : "Publish Test to Candidate Portal"}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleAddManualQuestion}
+                  className="bg-white hover:bg-gray-100 text-gray-800 border border-gray-400 font-bold text-xs px-4 py-2.5 rounded"
+                >
+                  + Add Question
+                </button>
+                <button
+                  type="button"
+                  disabled={publishing}
+                  onClick={handlePublishTest}
+                  className="bg-green-600 hover:bg-green-700 text-white font-bold text-sm px-6 py-2.5 rounded shadow"
+                >
+                  {publishing ? "Publishing..." : "Publish Test to Candidate Portal"}
+                </button>
+              </div>
             </div>
 
             {questions.map((q, idx) => (
