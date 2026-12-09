@@ -26,9 +26,27 @@ const AttemptSchema = new mongoose.Schema(
       incorrectCount: { type: Number, default: 0 },
       unattemptedCount: { type: Number, default: 0 },
       subjectWise: {
-        Physics: { score: Number, correct: Number, incorrect: Number, unattempted: Number },
-        Chemistry: { score: Number, correct: Number, incorrect: Number, unattempted: Number },
-        Mathematics: { score: Number, correct: Number, incorrect: Number, unattempted: Number }
+        Physics: {
+          score: Number,
+          correct: Number,
+          incorrect: Number,
+          unattempted: Number,
+          timeSpentSeconds: { type: Number, default: 0 }
+        },
+        Chemistry: {
+          score: Number,
+          correct: Number,
+          incorrect: Number,
+          unattempted: Number,
+          timeSpentSeconds: { type: Number, default: 0 }
+        },
+        Mathematics: {
+          score: Number,
+          correct: Number,
+          incorrect: Number,
+          unattempted: Number,
+          timeSpentSeconds: { type: Number, default: 0 }
+        }
       }
     }
   },
