@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import { API_BASE } from "../config.js";
@@ -10,32 +10,59 @@ export default function CandidateDashboard({ user, onLogout }) {
   const [error, setError] = useState("");
   const navigate = useNavigate();
 
-  useEffect(() => {
-    const token = localStorage.getItem("nta_token");
-    if (!token) {
-      onLogout();
-      return;
-    }
+  const fetchTests = useCallback(
+    async (attempt = 1, silent = false) => {
+      const token = localStorage.getItem("nta_token");
+      if (!token) {
+        onLogout();
+        return;
+      }
 
-    setLoading(true);
-    setError("");
-    axios
-      .get(`${API_BASE}/api/exam/tests`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(({ data }) => {
+      if (!silent) {
+        setLoading(true);
+        setError("");
+      }
+
+      try {
+        const { data } = await axios.get(`${API_BASE}/api/exam/tests`, {
+          headers: { Authorization: `Bearer ${token}` },
+          timeout: 45000
+        });
         setTests(data.tests || []);
         setAttempts(data.attempts || []);
-      })
-      .catch((err) => {
+        setError("");
+        setLoading(false);
+      } catch (err) {
         if (err.response?.status === 401) {
           onLogout();
           return;
         }
-        setError(err.response?.data?.error || "Failed to load tests. Please refresh the page.");
-      })
-      .finally(() => {
+        // Retry once automatically if the backend is waking up from a cold start
+        if (attempt === 1 && (!err.response || err.response.status >= 500)) {
+          setTimeout(() => fetchTests(2, silent), 3000);
+          return;
+        }
+        setError(
+          err.response?.data?.error ||
+            "Server is waking up or unreachable. Please click Retry or refresh the page."
+        );
         setLoading(false);
-      });
-  }, [onLogout]);
+      }
+    },
+    [onLogout]
+  );
+
+  useEffect(() => {
+    fetchTests(1, false);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        fetchTests(1, true);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [fetchTests]);
 
   const getAttemptForTest = (testId) => attempts.find((a) => String(a.testId) === String(testId));
 
@@ -63,8 +90,15 @@ export default function CandidateDashboard({ user, onLogout }) {
         )}
 
         {!loading && error && (
-          <div className="bg-red-50 border border-red-300 p-4 rounded text-sm text-red-800 font-medium">
-            {error}
+          <div className="bg-red-50 border border-red-300 p-4 rounded text-sm text-red-800 font-medium flex items-center justify-between gap-3">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => fetchTests(1, false)}
+              className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded text-xs font-bold shrink-0"
+            >
+              Retry
+            </button>
           </div>
         )}
 
