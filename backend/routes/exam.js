@@ -16,6 +16,30 @@ router.get("/tests", authenticate, async (req, res) => {
   }
 });
 
+// Fetch basic test info for the fullscreen instruction gate without starting the clock
+router.get("/tests/:testId/info", authenticate, async (req, res) => {
+  try {
+    const test = await Test.findById(req.params.testId).select("title durationSeconds isPublished questions.subject");
+    if (!test || !test.isPublished) {
+      return res.status(404).json({ error: "Test not found or not published" });
+    }
+    const existingAttempt = await Attempt.findOne({
+      testId: test._id,
+      candidateId: req.user.id,
+      isSubmitted: false
+    }).select("startedAt");
+
+    const elapsedSeconds = existingAttempt
+      ? Math.floor((Date.now() - new Date(existingAttempt.startedAt).getTime()) / 1000)
+      : 0;
+    const remainingSeconds = Math.max(0, test.durationSeconds - elapsedSeconds);
+
+    res.json({ test, remainingSeconds, isResume: Boolean(existingAttempt) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Start or resume an exam attempt (NEVER sends correctAnswer to client)
 router.post("/tests/:testId/start", authenticate, async (req, res) => {
   try {
