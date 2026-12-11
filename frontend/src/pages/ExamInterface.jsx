@@ -172,6 +172,38 @@ export default function ExamInterface({ user }) {
     return () => clearInterval(timer);
   }, [fullscreenViolation]);
 
+  // 10-Minute Keep-Alive & Active Dwell-Time Sync (prevents backend cold-start on Submit)
+  useEffect(() => {
+    if (!examStartedInFullscreen || !attemptId) return;
+
+    const keepAlive = setInterval(() => {
+      if (submittingRef.current) return;
+      const activeTest = testRef.current;
+      const currentQ = activeTest?.questions?.[currentIndexRef.current];
+      if (!currentQ) return;
+
+      const updatedTimes = flushActiveQuestionTime();
+      const saved = responsesMapRef.current[currentQ._id];
+
+      axios
+        .patch(
+          `${API_BASE}/api/exam/attempts/${attemptId}/response`,
+          {
+            questionId: currentQ._id,
+            status: saved?.status || "NOT_ANSWERED",
+            selectedAnswer: saved?.selectedAnswer ?? null,
+            timeSpentSeconds: updatedTimes[currentQ._id] || 0
+          },
+          { headers: authHeaders }
+        )
+        .catch(() => {
+          // Silent background ping; ignore transient network blips
+        });
+    }, 10 * 60 * 1000); // Every 10 minutes
+
+    return () => clearInterval(keepAlive);
+  }, [examStartedInFullscreen, attemptId]);
+
   const handleLaunchFullscreen = async () => {
     try {
       await enterFullscreen();
