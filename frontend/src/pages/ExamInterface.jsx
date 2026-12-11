@@ -12,12 +12,14 @@ export default function ExamInterface({ user }) {
   const token = localStorage.getItem("nta_token");
   const authHeaders = { Authorization: `Bearer ${token}` };
 
+  const [testInfo, setTestInfo] = useState(null);
   const [test, setTest] = useState(null);
   const [attemptId, setAttemptId] = useState(null);
   const [responsesMap, setResponsesMap] = useState({});
   const [currentIndex, setCurrentIndex] = useState(0);
   const [draftAnswer, setDraftAnswer] = useState("");
   const [secondsLeft, setSecondsLeft] = useState(10800);
+  const [startingExam, setStartingExam] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Fullscreen & Lockdown states
@@ -29,11 +31,23 @@ export default function ExamInterface({ user }) {
   const submittingRef = useRef(false);
   const endTimeRef = useRef(null);
   const responsesMapRef = useRef({});
+  const currentIndexRef = useRef(0);
+  const draftAnswerRef = useRef("");
+  const testRef = useRef(null);
+  const attemptIdRef = useRef(null);
 
   // Per-question dwell time tracking refs
   const questionTimesRef = useRef({});
   const activeQuestionStartRef = useRef(null);
   const activeQuestionIdRef = useRef(null);
+
+  useEffect(() => {
+    currentIndexRef.current = currentIndex;
+  }, [currentIndex]);
+
+  useEffect(() => {
+    draftAnswerRef.current = draftAnswer;
+  }, [draftAnswer]);
 
   const flushActiveQuestionTime = () => {
     const qId = activeQuestionIdRef.current;
@@ -65,52 +79,20 @@ export default function ExamInterface({ user }) {
     }
   };
 
-  // Initialize / Resume Session & Anchor to System Clock
+  // Load test preview metadata for the fullscreen gate WITHOUT starting the exam timer
   useEffect(() => {
     axios
-      .post(`${API_BASE}/api/exam/tests/${testId}/start`, {}, { headers: authHeaders })
+      .get(`${API_BASE}/api/exam/tests/${testId}/info`, { headers: authHeaders })
       .then(({ data }) => {
-        setTest(data.test);
-        setAttemptId(data.attempt._id);
-
-        // Anchor deadline to real system wall-clock time
-        const initialRemaining = Math.max(0, Number(data.remainingSeconds) || 0);
-        endTimeRef.current = Date.now() + initialRemaining * 1000;
-        setSecondsLeft(initialRemaining);
-
-        if (initialRemaining <= 0) {
-          handleFinalSubmit(true);
-          return;
-        }
-
-        const map = {};
-        const times = {};
-        data.attempt.responses.forEach((r) => {
-          map[r.questionId] = { status: r.status, selectedAnswer: r.selectedAnswer };
-          times[r.questionId] = Number(r.timeSpentSeconds) || 0;
-        });
-        responsesMapRef.current = map;
-        setResponsesMap(map);
-        questionTimesRef.current = times;
-
-        const firstQ = data.test.questions[0];
-        if (firstQ) {
-          setDraftAnswer(map[firstQ._id]?.selectedAnswer || "");
-          activeQuestionIdRef.current = firstQ._id;
-          activeQuestionStartRef.current = Date.now();
-        }
-
-        // If already in fullscreen (e.g. triggered from previous screen), unlock immediately
-        if (document.fullscreenElement) {
-          setExamStartedInFullscreen(true);
-        }
+        setTestInfo(data.test);
+        setSecondsLeft(Math.max(0, Number(data.remainingSeconds) || 0));
       })
       .catch(() => navigate("/"));
   }, [testId]);
 
   // System-Clock Synchronized Timer (never pauses on tab switch, sleep, or background throttling)
   useEffect(() => {
-    if (!attemptId || !endTimeRef.current) return;
+    if (!examStartedInFullscreen || !attemptId || !endTimeRef.current) return;
 
     const syncClock = () => {
       const remaining = Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000));
@@ -128,7 +110,7 @@ export default function ExamInterface({ user }) {
       clearInterval(interval);
       document.removeEventListener("visibilitychange", syncClock);
     };
-  }, [attemptId]);
+  }, [examStartedInFullscreen, attemptId]);
 
   // Fullscreen Lockdown Listener & Browser Exit Guard
   useEffect(() => {
@@ -137,11 +119,17 @@ export default function ExamInterface({ user }) {
     const handleFullscreenChange = () => {
       if (submittingRef.current) return;
       if (!document.fullscreenElement) {
+        // Pause question dwell timer while warning modal is active
+        flushActiveQuestionTime();
+        activeQuestionStartRef.current = null;
         setFullscreenViolation(true);
         setGraceSeconds(10);
         setViolationCount((prev) => prev + 1);
       } else {
         setFullscreenViolation(false);
+        if (activeQuestionIdRef.current && !activeQuestionStartRef.current) {
+          activeQuestionStartRef.current = Date.now();
+        }
       }
     };
 
@@ -187,13 +175,70 @@ export default function ExamInterface({ user }) {
   const handleLaunchFullscreen = async () => {
     try {
       await enterFullscreen();
+    } catch {
+      alert("Fullscreen permission is mandatory to attempt this exam. Please allow fullscreen in your browser.");
+      return;
+    }
+
+    // If re-entering fullscreen after a warning, just resume without re-calling /start
+    if (attemptIdRef.current) {
       setExamStartedInFullscreen(true);
       setFullscreenViolation(false);
       if (activeQuestionIdRef.current) {
         activeQuestionStartRef.current = Date.now();
       }
+      return;
+    }
+
+    // First-time agreement & fullscreen entry: now start the attempt & anchor the timer
+    setStartingExam(true);
+    try {
+      const { data } = await axios.post(
+        `${API_BASE}/api/exam/tests/${testId}/start`,
+        {},
+        { headers: authHeaders }
+      );
+
+      testRef.current = data.test;
+      attemptIdRef.current = data.attempt._id;
+      setTest(data.test);
+      setAttemptId(data.attempt._id);
+
+      // Anchor deadline to real system wall-clock time
+      const initialRemaining = Math.max(0, Number(data.remainingSeconds) || 0);
+      endTimeRef.current = Date.now() + initialRemaining * 1000;
+      setSecondsLeft(initialRemaining);
+
+      const map = {};
+      const times = {};
+      data.attempt.responses.forEach((r) => {
+        map[r.questionId] = { status: r.status, selectedAnswer: r.selectedAnswer };
+        times[r.questionId] = Number(r.timeSpentSeconds) || 0;
+      });
+      responsesMapRef.current = map;
+      setResponsesMap(map);
+      questionTimesRef.current = times;
+
+      const firstQ = data.test.questions[0];
+      if (firstQ) {
+        const initialAns = map[firstQ._id]?.selectedAnswer || "";
+        draftAnswerRef.current = initialAns;
+        setDraftAnswer(initialAns);
+        activeQuestionIdRef.current = firstQ._id;
+        activeQuestionStartRef.current = Date.now();
+      }
+
+      setExamStartedInFullscreen(true);
+      setFullscreenViolation(false);
+
+      if (initialRemaining <= 0) {
+        handleFinalSubmit(true);
+      }
     } catch {
-      alert("Fullscreen permission is mandatory to attempt this exam. Please allow fullscreen in your browser.");
+      await exitFullscreenSafely();
+      navigate("/");
+    } finally {
+      setStartingExam(false);
     }
   };
 
@@ -307,46 +352,75 @@ export default function ExamInterface({ user }) {
     submittingRef.current = true;
     setSubmitting(true);
     setFullscreenViolation(false);
+
+    const activeAttemptId = attemptIdRef.current || attemptId;
+    const activeTest = testRef.current || test;
     const finalTimes = { ...flushActiveQuestionTime() };
+
     try {
+      // Flush any unsaved draft answer on the currently active question before final submission
+      const currentQ = activeTest?.questions?.[currentIndexRef.current];
+      const currentDraft = draftAnswerRef.current;
+      const hasDraft = currentDraft !== null && String(currentDraft).trim() !== "";
+      if (currentQ && activeAttemptId && hasDraft) {
+        const existing = responsesMapRef.current[currentQ._id];
+        if (!existing || String(existing.selectedAnswer ?? "") !== String(currentDraft)) {
+          const nextStatus =
+            existing?.status === "MARKED_REVIEW" || existing?.status === "ANSWERED_MARKED_REVIEW"
+              ? "ANSWERED_MARKED_REVIEW"
+              : "ANSWERED";
+          await axios.patch(
+            `${API_BASE}/api/exam/attempts/${activeAttemptId}/response`,
+            {
+              questionId: currentQ._id,
+              status: nextStatus,
+              selectedAnswer: String(currentDraft),
+              timeSpentSeconds: finalTimes[currentQ._id] || 0
+            },
+            { headers: authHeaders }
+          );
+        }
+      }
+
       await axios.post(
-        `${API_BASE}/api/exam/attempts/${attemptId}/submit`,
+        `${API_BASE}/api/exam/attempts/${activeAttemptId}/submit`,
         { questionTimes: finalTimes },
         { headers: authHeaders }
       );
       await exitFullscreenSafely();
-      navigate(`/result/${attemptId}`);
+      navigate(`/result/${activeAttemptId}`);
     } catch {
       submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
-  if (!test) return <div className="p-10 text-center font-bold text-lg">Loading NTA CBT Environment...</div>;
+  if (!testInfo) return <div className="p-10 text-center font-bold text-lg">Loading NTA CBT Environment...</div>;
 
   // Mandatory Fullscreen Entry Gate
-  if (!examStartedInFullscreen) {
+  if (!examStartedInFullscreen || !test) {
     return (
       <div className="h-screen w-screen bg-[#1b365d] flex items-center justify-center p-6 select-none">
         <div className="max-w-lg w-full bg-white rounded-lg shadow-2xl border border-gray-300 p-7 space-y-5 text-center">
           <div className="text-xs font-extrabold uppercase tracking-wider text-blue-700">
             NTA CBT Proctored Examination Mode
           </div>
-          <h1 className="text-2xl font-extrabold text-gray-900">{test.title}</h1>
+          <h1 className="text-2xl font-extrabold text-gray-900">{testInfo.title}</h1>
           <div className="bg-amber-50 border border-amber-300 rounded p-4 text-left text-sm text-gray-800 space-y-2">
             <p className="font-bold text-amber-900">Strict Exam Rules:</p>
             <ul className="list-disc pl-5 space-y-1">
               <li>This test runs <strong>strictly in Fullscreen Mode</strong>.</li>
-              <li>Your timer is synchronized with the system clock (<strong>{formatTime(secondsLeft)}</strong> remaining) and continues running even if you close or minimize the window.</li>
+              <li>Your timer (<strong>{formatTime(secondsLeft)}</strong>) will start the moment you agree and enter fullscreen mode, and continues running even if you close or minimize the window.</li>
               <li>Exiting fullscreen without submitting will lock the screen and auto-submit your test after 10 seconds.</li>
             </ul>
           </div>
           <button
             type="button"
+            disabled={startingExam}
             onClick={handleLaunchFullscreen}
-            className="w-full bg-green-600 hover:bg-green-700 text-white font-extrabold py-3.5 rounded text-base shadow-lg transition cursor-pointer"
+            className="w-full bg-green-600 hover:bg-green-700 disabled:opacity-60 text-white font-extrabold py-3.5 rounded text-base shadow-lg transition cursor-pointer"
           >
-            ENTER FULLSCREEN &amp; START EXAM
+            {startingExam ? "STARTING EXAM..." : "ENTER FULLSCREEN & START EXAM"}
           </button>
         </div>
       </div>
