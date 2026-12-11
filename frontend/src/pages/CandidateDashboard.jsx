@@ -6,17 +6,36 @@ import { API_BASE } from "../config.js";
 export default function CandidateDashboard({ user, onLogout }) {
   const [tests, setTests] = useState([]);
   const [attempts, setAttempts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const navigate = useNavigate();
 
   useEffect(() => {
     const token = localStorage.getItem("nta_token");
+    if (!token) {
+      onLogout();
+      return;
+    }
+
+    setLoading(true);
+    setError("");
     axios
       .get(`${API_BASE}/api/exam/tests`, { headers: { Authorization: `Bearer ${token}` } })
       .then(({ data }) => {
-        setTests(data.tests);
-        setAttempts(data.attempts);
+        setTests(data.tests || []);
+        setAttempts(data.attempts || []);
+      })
+      .catch((err) => {
+        if (err.response?.status === 401) {
+          onLogout();
+          return;
+        }
+        setError(err.response?.data?.error || "Failed to load tests. Please refresh the page.");
+      })
+      .finally(() => {
+        setLoading(false);
       });
-  }, []);
+  }, [onLogout]);
 
   const getAttemptForTest = (testId) => attempts.find((a) => String(a.testId) === String(testId));
 
@@ -37,7 +56,19 @@ export default function CandidateDashboard({ user, onLogout }) {
       <div className="max-w-4xl mx-auto p-6 space-y-4">
         <h2 className="text-lg font-bold text-gray-800">Available JEE Main Mock Tests</h2>
 
-        {tests.length === 0 && (
+        {loading && (
+          <div className="bg-white border p-6 rounded text-sm text-gray-600">
+            Loading available mock tests...
+          </div>
+        )}
+
+        {!loading && error && (
+          <div className="bg-red-50 border border-red-300 p-4 rounded text-sm text-red-800 font-medium">
+            {error}
+          </div>
+        )}
+
+        {!loading && !error && tests.length === 0 && (
           <div className="bg-white border p-6 rounded text-sm text-gray-600">
             No tests published yet. Ask an Admin to upload a question paper PDF.
           </div>
