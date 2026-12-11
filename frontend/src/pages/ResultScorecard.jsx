@@ -17,15 +17,23 @@ export default function ResultScorecard({ user }) {
   const { attemptId } = useParams();
   const navigate = useNavigate();
   const [data, setData] = useState(null);
+  const [error, setError] = useState("");
   const [questionFilter, setQuestionFilter] = useState("ALL"); // ALL | INCORRECT | UNATTEMPTED | OVERTIME
 
   useEffect(() => {
     const token = localStorage.getItem("nta_token");
+    setError("");
     axios
       .get(`${API_BASE}/api/exam/attempts/${attemptId}/result`, {
         headers: { Authorization: `Bearer ${token}` }
       })
-      .then((res) => setData(res.data));
+      .then((res) => setData(res.data))
+      .catch((err) => {
+        setError(
+          err.response?.data?.error ||
+            "Could not load scorecard. Make sure the test is submitted and you are logged in as the candidate."
+        );
+      });
   }, [attemptId]);
 
   const analytics = useMemo(() => {
@@ -184,6 +192,20 @@ export default function ResultScorecard({ user }) {
         : 0
     };
   }, [data]);
+
+  if (error) {
+    return (
+      <div className="p-10 text-center space-y-3">
+        <div className="text-red-700 font-bold">{error}</div>
+        <button
+          onClick={() => navigate("/")}
+          className="bg-[#337ab7] text-white px-4 py-1.5 rounded text-xs font-bold"
+        >
+          Back to Dashboard
+        </button>
+      </div>
+    );
+  }
 
   if (!data || !analytics) return <div className="p-10 text-center">Generating NTA Scorecard...</div>;
 
